@@ -92,16 +92,31 @@ function tone(text: string) {
   return 'neutral';
 }
 
-function BrandMark({ height = 20 }: { height?: number }) {
+function BrandMark({ height = 26 }: { height?: number }) {
   const id = useId().replace(/:/g, '');
-  return <svg className="brand-mark" width={Math.round(height * 220 / 96)} height={height} viewBox="20 82 220 96" fill="none" aria-hidden="true">
-    <defs><linearGradient id={id} x1="45" y1="130" x2="220" y2="130" gradientUnits="userSpaceOnUse">
-      <stop stopColor="#52D9C4" /><stop offset=".52" stopColor="#4BB9E8" /><stop offset="1" stopColor="#7189F5" />
-    </linearGradient></defs>
-    <g stroke={`url(#${id})`} strokeWidth="13" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M30 92h52c26 0 36 10 52 29l7 9c16 19 26 29 52 29h38" />
-      <path d="M30 168h52c26 0 36-10 52-29l7-9c16-19 26-29 52-29h38" />
+  return <svg className="brand-mark" width={height} height={height} viewBox="0 0 64 64" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id={`${id}bg`} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#15233D" /><stop offset="1" stopColor="#09101D" />
+      </linearGradient>
+      <linearGradient id={`${id}bd`} x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#3E597D" /><stop offset="1" stopColor="#1D2C44" />
+      </linearGradient>
+      <linearGradient id={`${id}top`} x1="14" y1="13" x2="49" y2="36" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#84F7DF" /><stop offset="1" stopColor="#49C3E8" />
+      </linearGradient>
+      <linearGradient id={`${id}bot`} x1="15" y1="28" x2="50" y2="51" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#4BB9E8" /><stop offset="1" stopColor="#748CF7" />
+      </linearGradient>
+      <clipPath id={`${id}cp`}><rect x="2" y="2" width="60" height="60" rx="15" /></clipPath>
+    </defs>
+    <g clipPath={`url(#${id}cp)`}>
+      <rect x="2" y="2" width="60" height="60" rx="15" fill={`url(#${id}bg)`} />
+      <circle cx="18" cy="14" r="24" fill="#65E1C7" opacity=".11" />
     </g>
+    <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke={`url(#${id}bd)`} strokeWidth="1.5" />
+    <path d="M49 13H20.5L14 19.5V29.75L20.5 36.25H27L31.5 27.75H22.5V21.5H44.5Z" fill={`url(#${id}top)`} />
+    <path d="M15 51H43.5L50 44.5V34.25L43.5 27.75H37L32.5 36.25H41.5V42.5H19.5Z" fill={`url(#${id}bot)`} />
   </svg>;
 }
 
@@ -371,7 +386,7 @@ export default function Console() {
   const now = Date.now();
 
   return <>
-    <header><div className="frame header"><a className="brand" href="/"><BrandMark height={20} /><span className="brand-name">Smith<span>arness</span></span></a><span className="header-sub">游戏制作控制台</span>
+    <header><div className="frame header"><a className="brand" href="/"><BrandMark height={26} /><span className="brand-name">Smith<span>arness</span></span></a><span className="header-sub">游戏制作控制台</span>
       {token ? <button className="text-button" onClick={logOut}>退出</button> :
         <button className="text-button" disabled={busy} onClick={() => { setShowLogin(!showLogin); setInputToken(''); setNotice(''); }}>
           {showLogin ? '返回只读概览' : '操作员登录'}
@@ -381,7 +396,7 @@ export default function Console() {
       {notice && <p className="notice" role="status">{notice}</p>}
       {!token && !showLogin && <PublicOverview statusBadge={status => <span className={'state ' + tone(runStatus(status))}>{runStatus(status)}</span>} />}
       {!token ? showLogin && <section className="panel login">
-        <BrandMark height={34} />
+        <BrandMark height={44} />
         <h1>连接控制面</h1>
         <p className="login-sub">输入操作员令牌，接入工作室的研发流水线。</p>
         <form onSubmit={logIn}><label>操作员令牌<input type="password" value={inputToken} onChange={event => setInputToken(event.target.value)} autoComplete="off" required /></label><button className="primary" disabled={busy}>连接</button></form>

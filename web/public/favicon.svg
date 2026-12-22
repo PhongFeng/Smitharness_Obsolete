@@ -1,13 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 82 220 96" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="flow" x1="45" y1="130" x2="220" y2="130" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#52D9C4"/>
-      <stop offset=".52" stop-color="#4BB9E8"/>
-      <stop offset="1" stop-color="#7189F5"/>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#15233D"/>
+      <stop offset="1" stop-color="#09101D"/>
     </linearGradient>
+    <linearGradient id="bd" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3E597D"/>
+      <stop offset="1" stop-color="#1D2C44"/>
+    </linearGradient>
+    <linearGradient id="top" x1="14" y1="13" x2="49" y2="36" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#84F7DF"/>
+      <stop offset="1" stop-color="#49C3E8"/>
+    </linearGradient>
+    <linearGradient id="bot" x1="15" y1="28" x2="50" y2="51" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4BB9E8"/>
+      <stop offset="1" stop-color="#748CF7"/>
+    </linearGradient>
+    <clipPath id="cp">
+      <rect x="2" y="2" width="60" height="60" rx="15"/>
+    </clipPath>
   </defs>
-  <g stroke="url(#flow)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M30 92h52c26 0 36 10 52 29l7 9c16 19 26 29 52 29h38"/>
-    <path d="M30 168h52c26 0 36-10 52-29l7-9c16-19 26-29 52-29h38"/>
+  <g clip-path="url(#cp)">
+    <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)"/>
+    <circle cx="18" cy="14" r="24" fill="#65E1C7" opacity=".11"/>
   </g>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="url(#bd)" stroke-width="1.5"/>
+  <path d="M49 13H20.5L14 19.5V29.75L20.5 36.25H27L31.5 27.75H22.5V21.5H44.5Z" fill="url(#top)"/>
+  <path d="M15 51H43.5L50 44.5V34.25L43.5 27.75H37L32.5 36.25H41.5V42.5H19.5Z" fill="url(#bot)"/>
 </svg>
