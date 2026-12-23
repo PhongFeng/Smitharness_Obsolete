@@ -20,7 +20,7 @@ var schema string
 
 const leaseInterval = "interval '45 seconds'"
 const runColumns = "id, spec, status, lease, created, updated, started_at, finished_at, result, execution_id, step_id, attempt"
-const machineColumns = "id,name,executors,projects,seen,project_engines,create_projects,agent_statuses,brief_chat,production_workflow,workflow_review,can_check_agents,godot_mcp,godot_mcp_agents,tools"
+const machineColumns = "id,name,executors,projects,seen,create_projects,agent_statuses,brief_chat,production_workflow,workflow_review"
 
 var ErrConflict = errors.New("run state or lease changed")
 
@@ -97,7 +97,7 @@ func (s *Store) AuthRunner(ctx context.Context, token string) (string, error) {
 
 func scanMachine(row pgx.Row) (protocol.Machine, error) {
 	var m protocol.Machine
-	err := row.Scan(&m.ID, &m.Name, &m.Executors, &m.Projects, &m.Seen, &m.ProjectEngines, &m.CreateProjects, &m.AgentStatuses, &m.BriefChat, &m.ProductionWorkflow, &m.WorkflowReview, &m.CanCheckAgents, &m.GodotMCP, &m.GodotMCPAgents, &m.Tools)
+	err := row.Scan(&m.ID, &m.Name, &m.Executors, &m.Projects, &m.Seen, &m.CreateProjects, &m.AgentStatuses, &m.BriefChat, &m.ProductionWorkflow, &m.WorkflowReview)
 	return m, err
 }
 
@@ -125,29 +125,21 @@ func (s *Store) Heartbeat(ctx context.Context, id string, h protocol.Heartbeat) 
 
 func (s *Store) ProjectHeartbeat(ctx context.Context, id string, h protocol.Heartbeat) (protocol.HeartbeatReply, error) {
 	reply := protocol.HeartbeatReply{Status: "ok"}
-	if h.ProjectEngines == nil {
-		h.ProjectEngines = map[string]string{}
-	}
 	if h.ProjectWorkspaces == nil {
 		h.ProjectWorkspaces = map[string]string{}
 	}
 	if h.AgentStatuses == nil {
 		h.AgentStatuses = map[string]protocol.AgentStatus{}
 	}
-	if h.Tools == nil {
-		h.Tools = map[string]protocol.ToolStatus{}
-	}
-	if h.GodotMCPAgents == nil {
-		h.GodotMCPAgents = []string{}
-	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return reply, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE machines SET executors=$2,projects=$3,project_engines=$4,
-		project_workspaces=$5,create_projects=$6,agent_statuses=$7,brief_chat=$8,production_workflow=$9,workflow_review=$10,can_check_agents=$11,godot_mcp=$12,godot_mcp_agents=$13,tools=$14,seen=now() WHERE id=$1`,
-		id, h.Executors, h.Projects, h.ProjectEngines, h.ProjectWorkspaces, h.CreateProjects, h.AgentStatuses, h.BriefChat, h.ProductionWorkflow, h.WorkflowReview, h.CanCheckAgents, h.GodotMCP, h.GodotMCPAgents, h.Tools); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE machines SET executors=$2,projects=$3,project_engines='{}',
+		project_workspaces=$4,create_projects=$5,agent_statuses=$6,brief_chat=$7,production_workflow=$8,workflow_review=$9,
+		can_check_agents=false,godot_mcp='',godot_mcp_agents='{}',tools='{}',seen=now() WHERE id=$1`,
+		id, h.Executors, h.Projects, h.ProjectWorkspaces, h.CreateProjects, h.AgentStatuses, h.BriefChat, h.ProductionWorkflow, h.WorkflowReview); err != nil {
 		return reply, err
 	}
 	if h.CreateProjects {
@@ -161,10 +153,8 @@ func (s *Store) ProjectHeartbeat(ctx context.Context, id string, h protocol.Hear
 
 func (s *Store) expire(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, `UPDATE runs SET status='lost',updated=now(),finished_at=coalesce(lease_expires,now()),
-		result=CASE WHEN status='queued' THEN '{"status":"lost","detail":"排队超时，尚未调用模型"}'::jsonb
-			ELSE '{"status":"lost","detail":"Runner lease expired"}'::jsonb END
-		WHERE (status IN ('claimed','running','canceling') AND lease_expires <= now())
-		OR (status='queued' AND spec->>'agent_check'='true' AND created<=now()-interval '5 minutes')`)
+		result='{"status":"lost","detail":"Runner lease expired"}'::jsonb
+		WHERE status IN ('claimed','running','canceling') AND lease_expires <= now()`)
 	return err
 }
 
@@ -271,12 +261,10 @@ func (s *Store) Claim(ctx context.Context, machine string) (*protocol.Run, error
 		WHERE r.machine_id=$1 AND r.status='queued' AND m.seen > now()-`+leaseInterval+`
 		AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.id=r.execution_id AND e.archived)
 		AND r.spec->>'executor'=ANY(m.executors)
-		AND (CASE WHEN r.spec ? 'agent_check' THEN m.can_check_agents
-			ELSE r.spec->>'project'=ANY(m.projects)
-			AND coalesce(r.spec->>'engine','godot')=coalesce(m.project_engines->>(r.spec->>'project'),'godot') END)
+		AND r.spec->>'project'=ANY(m.projects)
 		AND (coalesce(r.spec->>'brief_mode','')='' OR m.brief_chat)
 		AND (NOT (r.spec ?| ARRAY['merge_commits','qa_gate','export_game']) OR m.production_workflow)
-		AND (NOT (r.spec ?| ARRAY['preflight','qa_rework','recheck_of']) OR m.workflow_review)
+		AND (NOT (r.spec ?| ARRAY['qa_rework','recheck_of']) OR m.workflow_review)
 		ORDER BY r.created,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED) RETURNING `+runColumns, machine, lease)
 	run, err := scanRun(row, true)
 	if errors.Is(err, pgx.ErrNoRows) {

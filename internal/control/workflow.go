@@ -10,18 +10,19 @@ import (
 	"github.com/PhongFeng/Smitharness/internal/store"
 )
 
-var gameTemplate = protocol.Workflow{ID: "game-delivery", Name: "游戏制作与交付", Engine: protocol.DefaultEngine, Steps: []protocol.Step{
+var gameTemplate = protocol.Workflow{ID: "game-delivery", Name: "游戏制作与交付", Steps: []protocol.Step{
 	{ID: "producer", Name: "完善需求并拆分任务", Role: "产品 Agent", DependsOn: []string{},
 		Prompt: "以制作人确认的游戏简报和现有项目为依据，写入 docs/production/requirements.md，明确玩法、范围、约束和可验证的验收标准。同目录下分别写 art.md、audio.md、development.md，给各 Agent 说明任务、资源清单、格式、路径、接口和验收标准。约定美术与音效资源各自使用的目录，明确双方的集成接口。提交需求文档，并用简报中的明确决策约束方案。"},
 	{ID: "art", Name: "制作美术资源", Role: "美术 Agent", DependsOn: []string{"producer"}, BaseFrom: "producer",
-		Prompt: "阅读 docs/production/requirements.md 和 docs/production/art.md。制作任务要求的可用美术资源，按约定路径提交，并在 docs/production/art-handoff.md 记录文件、用途和接入说明。只修改本角色负责的资源和交接文档。"},
+		Prompt: "阅读 docs/production/requirements.md 和 docs/production/art.md。制作任务要求的可用美术资源（如需 3D 或外部工具，通过本机已配置的 MCP 或命令调用），按约定路径提交，并在 docs/production/art-handoff.md 记录文件、用途和接入说明。只修改本角色负责的资源和交接文档。"},
 	{ID: "audio", Name: "制作音效资源", Role: "音效 Agent", DependsOn: []string{"producer"}, BaseFrom: "producer",
 		Prompt: "阅读 docs/production/requirements.md 和 docs/production/audio.md。制作任务要求的可用音效和音乐，按约定路径提交，并在 docs/production/audio-handoff.md 记录文件、触发时机和接入说明。只修改本角色负责的资源和交接文档。"},
-	{ID: "develop", Name: "开发玩法并接入资源", Role: "开发 Agent", DependsOn: []string{"art", "audio"}, BaseFrom: "art", MergeFrom: []string{"audio"}, Preflight: true,
-		Prompt: "阅读 docs/production/requirements.md、development.md 和美术、音效交接文档。确认必要资源齐全，在合并后的版本接入真实资源并实现可玩的游戏。按验收标准补齐可运行的测试。Godot 项目需提交可用的 Web 导出预设，默认名为 Web，保留已有有效预设，并配置可运行的主场景。"},
-	{ID: "ci", Name: "CI 构建与测试", Role: "构建与测试", Executor: "engine", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
+	{ID: "develop", Name: "开发玩法并接入资源", Role: "开发 Agent", DependsOn: []string{"art", "audio"}, BaseFrom: "art", MergeFrom: []string{"audio"},
+		Prompt: "阅读 docs/production/requirements.md、development.md 和美术、音效交接文档。确认必要资源齐全，在合并后的版本接入真实资源并实现可玩的游戏。按验收标准补齐可运行的测试，并通过引擎命令或本机已配置的 MCP 完成本地编译、启动与自测验证。"},
+	{ID: "ci", Name: "CI 构建与测试", Role: "构建与测试 Agent", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true,
+		Prompt: "使用项目对应的引擎命令或本机已配置的 MCP 运行自动化测试，并导出可在线试玩的网页包到工作区根目录下的 build/web/（须包含入口文件 index.html）。记录测试结论与构建摘要。"},
 	{ID: "qa", Name: "验收游戏", Role: "QA Agent", DependsOn: []string{"ci"}, BaseFrom: "ci", ReadOnly: true, QAGate: true, QARework: true,
-		Prompt: "依据需求文档和已确认的简报，对集成后的游戏逐条验收。核对玩法、美术与音效接入、引擎测试证据以及导出结果。记录每条标准的结论、证据、复现步骤及发现的问题。仅在全部必要标准通过时判定可交付，缺少证据的必要标准标为未验证。"},
+		Prompt: "依据需求文档和已确认的简报，对集成后的游戏逐条验收。核对玩法、美术与音效接入、测试证据以及网页包运行结果。记录每条标准的结论、证据、复现步骤及发现的问题。仅在全部必要标准通过时判定可交付，缺少证据的必要标准标为未验证。"},
 	{ID: "release", Name: "通知交付", Role: "制作工作台", Executor: "notify", DependsOn: []string{"qa"}},
 }}
 
@@ -51,17 +52,13 @@ func validateWorkflow(workflow protocol.Workflow) error {
 	if !slugPattern.MatchString(workflow.ID) || !validText(workflow.Name, 120) || workflow.Version < 0 || len(workflow.Steps) < 1 || len(workflow.Steps) > 24 {
 		return errors.New("Provide a workflow ID, name, and 1–24 steps")
 	}
-	engine, known := protocol.FindEngine(protocol.EngineID(workflow.Engine))
-	if !known {
-		return errors.New("Unknown workflow engine")
-	}
 	steps := make(map[string]protocol.Step)
 	for _, step := range workflow.Steps {
 		if !slugPattern.MatchString(step.ID) || steps[step.ID].ID != "" || !validText(step.Name, 160) || !validText(step.Role, 100) {
 			return errors.New("Each step needs a unique ID, name, and role")
 		}
 		agent, usesAgent := protocol.FindAgent(step.Executor)
-		if step.Executor != "approval" && step.Executor != "notify" && step.Executor != "engine" && !usesAgent && step.Executor != engine.ID {
+		if step.Executor != "approval" && step.Executor != "notify" && !usesAgent {
 			return fmt.Errorf("Unknown executor for %s", step.ID)
 		}
 		if len(step.Prompt) > 3000 || strings.ContainsRune(step.Prompt, 0) ||
@@ -71,13 +68,10 @@ func validateWorkflow(workflow protocol.Workflow) error {
 		if step.ReadOnly && !agent.ReadOnly {
 			return fmt.Errorf("Selected executor does not support read-only step %s", step.ID)
 		}
-		builds := step.Executor == "engine" || step.Executor == engine.ID
-		if step.QAGate && !step.ReadOnly && !step.QARework || step.ExportGame && !builds ||
-			step.Preflight && (!usesAgent || step.ReadOnly || step.QAGate) || step.QARework && (!usesAgent || !step.QAGate) {
+		writableAgent := usesAgent && !step.ReadOnly && !step.QAGate
+		if step.QAGate && !step.ReadOnly && !step.QARework || step.ExportGame && !writableAgent ||
+			step.QARework && (!usesAgent || !step.QAGate) {
 			return fmt.Errorf("Invalid QA or export setting for %s", step.ID)
-		}
-		if _, ok := protocol.FindAgent(step.CIRepairAgent); step.CIRepairAgent != "" && (!builds || !ok) {
-			return fmt.Errorf("请选择有效的 CI 失败处理 Agent (%s)", step.ID)
 		}
 		steps[step.ID] = step
 	}
@@ -105,13 +99,13 @@ func validateWorkflow(workflow protocol.Workflow) error {
 			}
 			sources[source] = true
 		}
-		if step.CIRepairAgent != "" && !steps[step.BaseFrom].Preflight {
-			return fmt.Errorf("CI 的提交来源必须开启开发交付检查 (%s)", step.ID)
-		}
 		if step.QARework {
 			ci := steps[step.BaseFrom]
-			if (ci.Executor != "engine" && ci.Executor != engine.ID) || !steps[ci.BaseFrom].Preflight || len(step.MergeFrom) != 0 || reviews[ci.ID] {
-				return fmt.Errorf("自动返工需要一个独立的 CI 提交来源，其开发步骤须开启交付检查 (%s)", step.ID)
+			_, ciAgent := protocol.FindAgent(ci.Executor)
+			develop := steps[ci.BaseFrom]
+			_, devAgent := protocol.FindAgent(develop.Executor)
+			if !ciAgent || ci.ReadOnly || ci.QAGate || !devAgent || develop.ReadOnly || develop.QAGate || len(step.MergeFrom) != 0 || reviews[ci.ID] {
+				return fmt.Errorf("自动返工需要一个独立的构建提交来源及其上游开发 Agent 步骤 (%s)", step.ID)
 			}
 			reviews[ci.ID] = true
 		}

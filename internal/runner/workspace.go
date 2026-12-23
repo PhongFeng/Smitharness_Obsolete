@@ -66,9 +66,6 @@ func executionBase(ctx context.Context, repository, execution string) (string, e
 
 func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protocol.Result, error) {
 	var result protocol.Result
-	if run.Spec.AgentCheck {
-		return result, r.checkAgent(ctx, run.Spec.Executor)
-	}
 	project, exists := r.cfg.Projects[run.Spec.Project]
 	if !exists {
 		project, exists = r.managedProject(run.Spec.Project)
@@ -76,15 +73,8 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 	if !exists {
 		return result, errors.New("project Git workspace is unavailable on this Runner")
 	}
-	engineID := protocol.EngineID(run.Spec.Engine)
-	engine, known := protocol.FindEngine(engineID)
-	adapter := r.engines[engineID]
-	if project.Engine != engineID || !known || adapter == nil {
-		return result, errors.New("selected engine does not match this Runner project")
-	}
-	engineBuild := run.Spec.Executor == engineID
 	brief := run.Spec.BriefMode != ""
-	if (brief || run.Spec.QAGate && !run.Spec.QARework) && (!run.Spec.ReadOnly || engineBuild) {
+	if (brief || run.Spec.QAGate && !run.Spec.QARework) && !run.Spec.ReadOnly {
 		return result, errors.New("brief and QA require a read-only Agent")
 	}
 	checkout := filepath.Join(r.cfg.State, "worktrees", run.ID)
@@ -103,7 +93,7 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 		if err != nil {
 			return result, fmt.Errorf("record workflow starting commit: %w", err)
 		}
-	case !brief && (run.Spec.ReadOnly || engineBuild):
+	case !brief && run.Spec.ReadOnly:
 		return result, errors.New("verification requires the development commit")
 	default:
 		base = "HEAD"
@@ -134,62 +124,18 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 			return result, err
 		}
 	}
-	dir, err := contained(checkout, filepath.Join(checkout, project.EngineDir))
-	if err != nil {
-		return result, err
-	}
-	if err := adapter.ValidateDirectory(checkout, dir); err != nil {
-		return result, err
+	dir := checkout
+	if project.EngineDir != "" {
+		dir, err = contained(checkout, filepath.Join(checkout, project.EngineDir))
+		if err != nil {
+			return result, err
+		}
 	}
 	emit("status", "Checked out "+base)
 	result.Commit = base
-	if engineBuild {
-		if run.Spec.ExportGame && project.WebPreset == "" {
-			project.WebPreset = "Web"
-		}
-		result.Artifacts, err = adapter.Build(ctx, dir, filepath.Join(r.cfg.State, "artifacts", run.ID), project, emit)
-		return result, err
-	}
 	backend := r.backends[run.Spec.Executor]
 	if backend == nil {
 		return result, errors.New("Agent CLI is unavailable on this machine")
-	}
-	if qoder, ok := backend.(QoderCN); ok {
-		if godot, ok := adapter.(godotEngine); ok {
-			qoder.godot = godot.command
-			backend = qoder
-		}
-	}
-	servers := mcpServers{}
-	writable := !run.Spec.ReadOnly && !run.Spec.QAGate && !brief && !run.IsProductTriage()
-	develop := run.StepID == "develop" || run.Spec.Preflight
-	if godot, ok := adapter.(godotEngine); ok && writable && develop && r.godotMCPAgents[run.Spec.Executor] {
-		session, err := godotMCPForWorkspace(r.cfg.Commands["godot-mcp"], godot.command, dir)
-		if err != nil {
-			emit("diagnostic", "Godot MCP: "+err.Error())
-		} else {
-			servers[godotMCPName] = session
-		}
-	}
-	modeling := develop || run.StepID == "art" || strings.HasSuffix(run.StepID, ":fix:art") || strings.HasSuffix(run.StepID, ":fix:develop")
-	if writable && modeling && r.blenderReady.Load() {
-		servers[blenderMCPName] = mcpServer{Command: r.cfg.Commands["blender-mcp"], Args: []string{"--workspace", dir}}
-	}
-	mcpPrompt := ""
-	switch agent := backend.(type) {
-	case Codex:
-		for _, name := range []string{godotMCPName, blenderMCPName} {
-			if s, ok := servers[name]; ok {
-				agent.mcpOptions = append(agent.mcpOptions, s.codexOptions(name)...)
-			}
-		}
-		backend, mcpPrompt = agent, servers.prompt()
-	case QoderCN:
-		agent.mcp = servers
-		backend = agent
-	case MiniMaxCode:
-		agent.mcp = servers
-		backend = agent
 	}
 	var finalReply string
 	if run.IsProductTriage() {
@@ -202,7 +148,7 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 		return result, nil
 	}
 	if brief {
-		finalReply, err = r.finalAgentReply(ctx, backend, dir, "游戏引擎为 "+engine.Name+"。\n\n"+run.Spec.Prompt, true, protocol.MaxBriefBytes, emit)
+		finalReply, err = r.finalAgentReply(ctx, backend, dir, run.Spec.Prompt, true, protocol.MaxBriefBytes, emit)
 	} else {
 		mode := "Keep all edits in this worktree. The Runner records the final changes as a local Git commit."
 		if run.Spec.ReadOnly {
@@ -210,7 +156,10 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 		} else if run.Spec.QARework {
 			mode = "Review the exact CI revision in a disposable worktree. Temporary untracked test files are allowed. Do not modify tracked files or make commits."
 		}
-		prompt := "This is a Smitharness game task. Selected engine: " + engine.Name + ". " + mode + " Work independently. Do not delegate, push, or publish.\n\n" + run.Spec.Prompt + mcpPrompt
+		prompt := "This is a Smitharness game task. " + mode + " Work independently. Do not delegate, push, or publish.\n\n" + run.Spec.Prompt
+		if run.Spec.ExportGame {
+			prompt += "\n\nExport the playable web build (including index.html) into build/web/ relative to the workspace root using the project's engine CLI or configured MCP tools."
+		}
 		if run.Spec.QAGate {
 			if run.Spec.WebBuild != nil {
 				browser, err := r.prepareQABrowser(ctx, *run.Spec.WebBuild)
@@ -262,11 +211,13 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 		}
 		return reviewRevision(result, finalReply, emit)
 	}
-	if run.Spec.Preflight {
-		if err := adapter.Check(ctx, dir, emit); err != nil {
-			return result, fmt.Errorf("开发交付检查未通过: %w", err)
+	var exported []protocol.Artifact
+	if run.Spec.ExportGame {
+		artifact, err := packageWebBuild(dir, filepath.Join(r.cfg.State, "artifacts", run.ID))
+		if err != nil {
+			return result, err
 		}
-		emit("status", "开发交付检查已通过")
+		exported = append(exported, artifact)
 	}
 	changes, err := git(ctx, checkout, "status", "--porcelain")
 	if err != nil {
@@ -310,10 +261,13 @@ func (r *Runner) work(ctx context.Context, run protocol.Run, emit Emit) (protoco
 		return result, err
 	}
 	result.Commit = commit
+	result.Artifacts = append(result.Artifacts, exported...)
 	if run.ExecutionID != "" {
-		result.Artifacts, err = capturePreviews(ctx, checkout, dir, commit, run.StepID, filepath.Join(r.cfg.State, "artifacts", run.ID))
+		previews, err := capturePreviews(ctx, checkout, dir, commit, run.StepID, filepath.Join(r.cfg.State, "artifacts", run.ID))
 		if err != nil {
 			emit("diagnostic", "未能整理部分产出预览："+err.Error())
+		} else {
+			result.Artifacts = append(result.Artifacts, previews...)
 		}
 	}
 	return result, nil
@@ -336,63 +290,26 @@ func mergeWorkflowInputs(ctx context.Context, checkout string, commits []string,
 	return git(ctx, checkout, "rev-parse", "HEAD")
 }
 
-func (g godotEngine) Build(ctx context.Context, dir, out string, project Project, emit Emit) ([]protocol.Artifact, error) {
-	if g.command == "" {
-		return nil, errors.New("Godot executable unavailable")
-	}
-	if _, err := contained(dir, filepath.Join(dir, project.TestScript)); err != nil {
-		return nil, fmt.Errorf("test script: %w", err)
+func packageWebBuild(dir, out string) (protocol.Artifact, error) {
+	webDir := filepath.Join(dir, "build", "web")
+	if _, err := contained(dir, webDir); err != nil {
+		return protocol.Artifact{}, errors.New("构建步骤未在 build/web/index.html 生成可试玩的网页包")
 	}
 	if err := os.MkdirAll(out, 0700); err != nil {
-		return nil, err
+		return protocol.Artifact{}, err
 	}
-	logPath := filepath.Join(out, "godot.log")
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	bundle := filepath.Join(out, protocol.WebBuildArchive)
+	if err := zipExport(webDir, bundle); err != nil {
+		return protocol.Artifact{}, err
+	}
+	artifact, err := identify(bundle)
 	if err != nil {
-		return nil, err
+		return protocol.Artifact{}, err
 	}
-	defer log.Close()
-	execGodot := func(args ...string) error {
-		return g.run(ctx, dir, func(kind, text string) {
-			if kind != "tool" {
-				_, _ = fmt.Fprintln(log, text)
-			}
-			emit(kind, text)
-		}, args...)
-	}
-	checkErr := execGodot("--import")
-	if checkErr == nil {
-		checkErr = execGodot("--script", "res://"+filepath.ToSlash(project.TestScript))
-	}
-	files := []string{logPath}
-	if checkErr == nil && project.WebPreset != "" {
-		web := filepath.Join(out, "web")
-		if err := os.Mkdir(web, 0700); err != nil {
-			return nil, err
-		}
-		checkErr = execGodot("--export-release", project.WebPreset, filepath.Join(web, "index.html"))
-		if checkErr == nil {
-			bundle := filepath.Join(out, protocol.WebBuildArchive)
-			checkErr = zipExport(web, bundle)
-			if checkErr == nil {
-				files = append(files, bundle)
-			}
-		}
-	}
-	if err := log.Close(); err != nil {
-		return nil, err
-	}
-	var list []protocol.Artifact
-	for _, file := range files {
-		artifact, err := identify(file)
-		if err != nil {
-			return list, err
-		}
-		if artifact.Bytes > 0 {
-			list = append(list, artifact)
-		}
-	}
-	return list, checkErr
+	// Avoid committing large exported web build files into Git history.
+	_ = os.RemoveAll(webDir)
+	_ = os.Remove(filepath.Join(dir, "build"))
+	return artifact, nil
 }
 
 func identify(path string) (protocol.Artifact, error) {
@@ -408,7 +325,7 @@ func identify(path string) (protocol.Artifact, error) {
 
 func zipExport(root, target string) error {
 	if info, err := os.Stat(filepath.Join(root, "index.html")); err != nil || info.Size() == 0 {
-		return errors.New("Godot export did not produce index.html")
+		return errors.New("Web export did not produce index.html")
 	}
 	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {

@@ -30,7 +30,7 @@ func TestProductionWorktreeIncludesBothInputsAndChecksQA(t *testing.T) {
 	}
 	ctx := context.Background()
 	r := New(Config{State: t.TempDir()})
-	if err := r.provisionProject(ctx, protocol.ProjectInput{ID: "game", Name: "Game", Engine: "godot"}); err != nil {
+	if err := r.provisionProject(ctx, protocol.ProjectInput{ID: "game", Name: "Game"}); err != nil {
 		t.Fatal(err)
 	}
 	project, _ := r.managedProject("game")
@@ -56,10 +56,9 @@ func TestProductionWorktreeIncludesBothInputsAndChecksQA(t *testing.T) {
 	}
 	art := asset("art.txt")
 	audio := asset("audio.txt")
-	r.engines["godot"] = godotEngine{}
 	r.backends["codex"] = projectTestBackend{}
 	job := protocol.Run{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Spec: protocol.Spec{
-		Project: "game", Engine: "godot", Executor: "codex", Commit: art, MergeCommits: []string{audio},
+		Project: "game", Executor: "codex", Commit: art, MergeCommits: []string{audio},
 		Title: "Build", Prompt: "Integrate the assets",
 	}}
 	emit := func(string, string) {}

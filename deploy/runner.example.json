@@ -1,20 +1,15 @@
 {
-  "server": "https://smitharness.smitharness.com",
+  "server": "https://smitharness.agentrib.com",
   "state": "/Users/runner/.smitharness",
   "token_file": "/Users/runner/.smitharness/runner.token",
   "commands": {
     "codex": "/Users/runner/.local/bin/codex",
     "qoder-cn": "/Users/runner/.local/bin/qoderclicn",
-    "minimax-code": "/Users/runner/.minimax-code/bin/mcode",
-    "blender-mcp": "/Users/runner/.smitharness/tools/smitharness-blender",
-    "godot": "/Applications/Godot.app/Contents/MacOS/Godot"
+    "minimax-code": "/Users/runner/.minimax-code/bin/mcode"
   },
   "projects": {
     "moon-power": {
-      "repository": "/Users/runner/projects/moon-power",
-      "engine": "godot",
-      "test_script": "tests/run.gd",
-      "web_preset": "Web"
+      "repository": "/Users/runner/projects/moon-power"
     }
   }
 }

@@ -16,7 +16,7 @@ func TestWorkflowUsesCommittedProjectVersion(t *testing.T) {
 	}
 	ctx := context.Background()
 	r := New(Config{State: t.TempDir()})
-	input := protocol.ProjectInput{ID: "game", Name: "Game", Engine: "godot"}
+	input := protocol.ProjectInput{ID: "game", Name: "Game"}
 	if err := r.provisionProject(ctx, input); err != nil {
 		t.Fatal(err)
 	}
@@ -40,17 +40,16 @@ func TestWorkflowUsesCommittedProjectVersion(t *testing.T) {
 		}
 	}
 	start := runGit("rev-parse", "HEAD")
-	committed := runGit("show", "HEAD:"+starterTest)
-	write(starterTest, "staged change\n")
-	runGit("add", "--", starterTest)
-	write(starterTest, "unstaged change\n")
+	committed := runGit("show", "HEAD:"+starterReadme)
+	write(starterReadme, "staged change\n")
+	runGit("add", "--", starterReadme)
+	write(starterReadme, "unstaged change\n")
 	write("local-only.txt", "untracked change\n")
 	dirty := runGit("status", "--porcelain")
-	r.engines["godot"] = godotEngine{}
 	r.backends["codex"] = projectTestBackend{}
 	job := protocol.Run{
 		ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ExecutionID: "11111111111111111111111111111111",
-		Spec: protocol.Spec{Project: input.ID, Engine: input.Engine, Executor: "codex", Title: "Development", Prompt: "Write design"},
+		Spec: protocol.Spec{Project: input.ID, Executor: "codex", Title: "Development", Prompt: "Write design"},
 	}
 	execute := func() string {
 		t.Helper()
@@ -64,7 +63,7 @@ func TestWorkflowUsesCommittedProjectVersion(t *testing.T) {
 	if got := runGit("rev-parse", first+"^"); got != start {
 		t.Fatalf("first step started at %q, want %q", got, start)
 	}
-	if got := runGit("show", first+":"+starterTest); got != committed {
+	if got := runGit("show", first+":"+starterReadme); got != committed {
 		t.Fatalf("worktree included a local change: %q", got)
 	}
 	if _, err := git(ctx, repo, "cat-file", "-e", first+":local-only.txt"); err == nil {
@@ -73,10 +72,10 @@ func TestWorkflowUsesCommittedProjectVersion(t *testing.T) {
 	if got := runGit("status", "--porcelain"); got != dirty {
 		t.Fatalf("original Git status changed: %q, want %q", got, dirty)
 	}
-	if got := runGit("show", ":"+starterTest); got != "staged change" {
+	if got := runGit("show", ":"+starterReadme); got != "staged change" {
 		t.Fatalf("original index changed: %q", got)
 	}
-	if data, err := os.ReadFile(filepath.Join(repo, starterTest)); err != nil || string(data) != "unstaged change\n" {
+	if data, err := os.ReadFile(filepath.Join(repo, starterReadme)); err != nil || string(data) != "unstaged change\n" {
 		t.Fatalf("original working file changed: %q, %v", data, err)
 	}
 
@@ -98,5 +97,45 @@ func TestWorkflowUsesCommittedProjectVersion(t *testing.T) {
 	job.Spec.Commit = ""
 	if got := runGit("rev-parse", execute()+"^"); got != latest {
 		t.Fatalf("new workflow did not use current project HEAD: %q", got)
+	}
+}
+
+type webExportBackend struct{}
+
+func (webExportBackend) Probe(context.Context) error { return nil }
+
+func (webExportBackend) Execute(_ context.Context, dir, _ string, _ bool, _ Emit) error {
+	webDir := filepath.Join(dir, "build", "web")
+	if err := os.MkdirAll(webDir, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<!doctype html><canvas></canvas>"), 0600)
+}
+
+func TestAgentExportGamePackagesWebBuildWithoutCommitting(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git is unavailable")
+	}
+	ctx := context.Background()
+	r := New(Config{State: t.TempDir()})
+	input := protocol.ProjectInput{ID: "game", Name: "Game"}
+	if err := r.provisionProject(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	project, _ := r.managedProject(input.ID)
+	r.backends["codex"] = webExportBackend{}
+	job := protocol.Run{
+		ID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", ExecutionID: "33333333333333333333333333333333",
+		Spec: protocol.Spec{Project: input.ID, Executor: "codex", Title: "CI Export", Prompt: "Export web", ExportGame: true},
+	}
+	result, err := r.work(ctx, job, func(string, string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Artifacts) != 1 || result.Artifacts[0].Name != protocol.WebBuildArchive || result.Artifacts[0].Bytes == 0 {
+		t.Fatalf("expected packaged web build artifact, got %+v", result.Artifacts)
+	}
+	if _, err := git(ctx, project.Repository, "cat-file", "-e", result.Commit+":build/web/index.html"); err == nil {
+		t.Fatal("exported build/web/ files should not be committed into Git")
 	}
 }

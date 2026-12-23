@@ -9,9 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -29,12 +27,9 @@ type Codex struct {
 }
 type QoderCN struct {
 	command string
-	godot   string
-	mcp     mcpServers
 }
 type MiniMaxCode struct {
 	command string
-	mcp     mcpServers
 }
 
 func (c Codex) Probe(ctx context.Context) error {
@@ -69,34 +64,9 @@ func (q QoderCN) Execute(ctx context.Context, directory, prompt string, readOnly
 	if readOnly {
 		args = append(args, "--tools=Read,Glob,Grep", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
 	} else {
-		allowed := []string{"Bash(python3 ./*.py)", "Bash(python3 ./*.py *)"}
-		prompt += "\n\nTo run Python scripts, use `python3 ./path/to/script.py`."
-		if q.godot != "" {
-			engine := filepath.Base(q.godot)
-			if strings.ContainsAny(engine, " \t") {
-				engine = strconv.Quote(engine)
-			}
-			allowed = append(allowed, "Bash("+engine+" --headless:*)")
-			prompt += "\nTo run Godot scripts, use `" + engine + " --headless --path . --script res://path/to/script.gd`."
-		}
-		if len(q.mcp) > 0 {
-			args = append(args, "--mcp-config", q.mcp.qoderConfig())
-			prompt += q.mcp.prompt()
-			if _, ok := q.mcp[blenderMCPName]; ok {
-				allowed = append(allowed, "mcp__"+blenderMCPName+"__create_model")
-			}
-			if _, ok := q.mcp[godotMCPName]; ok {
-				const prefix = "mcp__" + godotMCPName + "__"
-				allowed = append(allowed, prefix+"get_godot_version", prefix+"run_project", prefix+"get_debug_output", prefix+"stop_project")
-			}
-		}
-		args = append(args, "--permission-mode", "accept_edits", "--allowed-tools", strings.Join(allowed, ","))
+		args = append(args, "--permission-mode", "accept_edits")
 	}
 	cmd := command(ctx, directory, q.command, args...)
-	if !readOnly && q.godot != "" {
-		path := filepath.Dir(q.godot) + string(os.PathListSeparator) + os.Getenv("PATH")
-		cmd.Env = append(cmd.Env, "PATH="+path)
-	}
 	var resultErr error
 	err := stream(cmd, prompt, func(line string) {
 		if err := parseQoder(line, emit); err != nil {
@@ -109,15 +79,6 @@ func (q QoderCN) Execute(ctx context.Context, directory, prompt string, readOnly
 func (m MiniMaxCode) Execute(ctx context.Context, directory, prompt string, readOnly bool, emit Emit) (err error) {
 	if readOnly {
 		return errors.New("MiniMax Code does not support read-only Smitharness steps")
-	}
-	if len(m.mcp) > 0 {
-		cleanup, setupErr := m.mcp.miniMaxConfig(directory)
-		if setupErr != nil {
-			emit("diagnostic", "Project MCP: "+setupErr.Error())
-		} else {
-			defer func() { err = errors.Join(err, cleanup()) }()
-			prompt += m.mcp.prompt()
-		}
 	}
 	input, err := json.Marshal(map[string]string{"prompt": prompt})
 	if err != nil {

@@ -67,10 +67,17 @@ func (r *Runner) prepareQABrowser(ctx context.Context, build protocol.WebBuild) 
 	if err != nil {
 		return nil, errors.New("Chrome is unavailable; install it or configure commands.chrome")
 	}
-	filename := filepath.Join(r.cfg.State, "artifacts", build.RunID, protocol.WebBuildArchive)
-	artifact, err := identify(filename)
-	if err != nil {
-		return nil, fmt.Errorf("read original CI ZIP: %w", err)
+	var filename string
+	var artifact protocol.Artifact
+	for _, name := range []string{protocol.WebBuildArchive, protocol.LegacyWebBuildArchive} {
+		candidate := filepath.Join(r.cfg.State, "artifacts", build.RunID, name)
+		if found, err := identify(candidate); err == nil {
+			filename, artifact = candidate, found
+			break
+		}
+	}
+	if filename == "" {
+		return nil, errors.New("read original CI ZIP: artifact not found")
 	}
 	if artifact.Digest != build.Digest {
 		return nil, errors.New("CI ZIP checksum does not match")
@@ -225,7 +232,7 @@ func (b *qaBrowser) capture(ctx context.Context, p *browserPipe) error {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		const probe = `(() => { const c = document.querySelector('#canvas'); const s = document.querySelector('#status'); return { url: location.href, isolated: crossOriginIsolated, ready: !!c && c.width > 0 && c.height > 0 && (!s || getComputedStyle(s).visibility === 'hidden'), error: (document.querySelector('#status-notice')?.innerText || '').slice(0,300) }; })()`
+		const probe = `(() => { const c = document.querySelector('#canvas, canvas'); const s = document.querySelector('#status'); return { url: location.href, isolated: crossOriginIsolated, ready: !!c && c.width > 0 && c.height > 0 && (!s || getComputedStyle(s).visibility === 'hidden'), error: (document.querySelector('#status-notice')?.innerText || '').slice(0,300) }; })()`
 		var evaluated struct {
 			Result struct {
 				Value struct {

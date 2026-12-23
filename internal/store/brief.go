@@ -22,12 +22,7 @@ func (s *Store) CreateBriefRun(ctx context.Context, id string, spec protocol.Spe
 		return protocol.Run{}, ErrAgentUnavailable
 	}
 	if !slices.Contains(machine.Projects, spec.Project) {
-		return protocol.Run{}, ErrProjectEngine
+		return protocol.Run{}, ErrProjectUnavailable
 	}
-	engine, known := protocol.FindEngine(protocol.EngineID(machine.ProjectEngines[spec.Project]))
-	if !known || !engine.Implemented {
-		return protocol.Run{}, ErrEngineUnavailable
-	}
-	spec.Engine = engine.ID
 	return s.CreateRun(ctx, id, spec)
 }

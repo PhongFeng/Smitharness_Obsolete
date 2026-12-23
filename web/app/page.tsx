@@ -9,29 +9,32 @@ import { isPreview, previewLabel, RunPreviewDialog, type Artifact } from './run-
 
 type AgentQuota = { label?: string; remaining: number; unit: string; window_minutes?: number; resets_at?: number };
 type AgentStatus = { account?: string; quotas?: AgentQuota[] };
-type ToolStatus = { status: 'ready' | 'unavailable' | 'unconfigured'; agents?: string[] };
-type Machine = { tools?: Record<string, ToolStatus>; id: string; name: string; executors: string[]; agent_statuses?: Record<string, AgentStatus>; create_projects?: boolean; brief_chat?: boolean; production_workflow?: boolean; workflow_review?: boolean; can_check_agents?: boolean; godot_mcp?: 'ready' | 'unavailable'; godot_mcp_agents?: string[]; seen: string };
-type ProjectInput = { id: string; name: string; engine: string };
+type Machine = { id: string; name: string; executors: string[]; agent_statuses?: Record<string, AgentStatus>; create_projects?: boolean; brief_chat?: boolean; production_workflow?: boolean; workflow_review?: boolean; seen: string };
+type ProjectInput = { id: string; name: string };
 type Project = ProjectInput & { workspace?: string; status: 'ready' | 'pending' | 'failed' | 'unavailable'; error?: string };
-type Engine = { id: string; name: string; implemented: boolean };
 type Agent = { id: string; name: string; commands: string[]; read_only: boolean };
-type Step = { id: string; name: string; role: string; executor: string; prompt?: string; read_only?: boolean; depends_on: string[] | null; base_from?: string; merge_from?: string[]; qa_gate?: boolean; export_game?: boolean; ci_repair_agent?: string; preflight?: boolean; qa_rework?: boolean };
-type Workflow = { id: string; version: number; name: string; engine?: string; steps: Step[] };
+type Step = { id: string; name: string; role: string; executor: string; prompt?: string; read_only?: boolean; depends_on: string[] | null; base_from?: string; merge_from?: string[]; qa_gate?: boolean; export_game?: boolean; qa_rework?: boolean };
+type Workflow = { id: string; version: number; name: string; steps: Step[] };
 type Run = { id: string; step_id?: string; attempt?: number; status: string; created: string; started_at?: string; finished_at?: string; spec: { title: string; executor: string; commit?: string }; result?: { detail: string; commit?: string; artifacts?: Artifact[]; bugs?: Bug[] } };
 type Execution = { id: string; workflow_id: string; version: number; project: string; status: string; brief: string; workflow?: Workflow; runs?: Run[]; approved?: string[]; qa_phase?: string; qa_reviews?: Record<string, Review>; qa_tickets?: Record<string, Ticket[]> };
 type RunEvent = { seq: number; kind: string; text: string };
 type View = 'workbench' | 'history';
 type History = { project: string; executions: Execution[]; detail?: Execution };
 
-const executors: Record<string, string> = { approval: '人工确认', engine: '引擎测试与导出', notify: '站内交付通知' };
+const executors: Record<string, string> = { approval: '人工确认', notify: '站内交付通知' };
+const legacyExecutors: Record<string, string> = { engine: '引擎构建', godot: 'Godot', unreal: 'Unreal Engine', unity: 'Unity', cocos: 'Cocos' };
 const label: Record<string, string> = { rework: '返工中', product_review: '待产品介入', environment: '待环境恢复', triaging: '产品分诊中', rechecking: 'QA 复验中', waiting_qa: '待处理', rejected: '本轮验收未通过', queued: '排队', claimed: '已领取', running: '运行中', canceling: '取消中', failed: '失败', lost: '失联', canceled: '已取消', succeeded: '已通过', waiting: '等待依赖', ready: '等待确认' };
 const projectStatus: Record<Project['status'], string> = { ready: '工作区就绪', pending: '等待创建工作区', failed: '工作区创建失败', unavailable: '工作区暂不可用' };
-const emptyProject: ProjectInput = { id: '', name: '', engine: 'godot' };
+const emptyProject: ProjectInput = { id: '', name: '' };
 const agentAccountLabel: Record<string, string> = { available: '额度可用', limited: '额度受限', signed_in: '已登录', auth_required: '需要认证' };
 const quotaUnits: Record<string, string> = { credits: 'Credits', requests: '次请求', tokens: 'Tokens', CNY: '元', USD: '美元' };
 const quotaNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 });
 const runDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium', hour12: false });
-const webBuild = 'godot-web.zip';
+const webBuildNames = new Set(['web-build.zip', 'godot-web.zip']);
+
+function webBuildArtifact(artifacts?: Artifact[]) {
+  return artifacts?.find(artifact => webBuildNames.has(artifact.name));
+}
 
 function durationText(milliseconds: number) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
@@ -59,25 +62,12 @@ function qaBuildFor(step: Step, attempts: Map<string, Run[]>, qa?: Run) {
   const activeRevision = qa && ['queued', 'claimed', 'running', 'canceling'].includes(qa.status) ? qa.spec.commit : undefined;
   return [...dependencies].flatMap(id => attempts.get(id) || []).find(run =>
     run.status === 'succeeded' && run.result?.commit && (!activeRevision || run.result.commit === activeRevision) &&
-    run.result.artifacts?.some(artifact => artifact.name === webBuild));
+    Boolean(webBuildArtifact(run.result.artifacts)));
 }
 
 function runStatus(status: string, detail?: string) {
   if (status === 'failed' && detail === 'Execution timed out') return '执行超时';
   return label[status] || status;
-}
-
-function agentCheckStatus(run: Run) {
-  const detail = run.result?.detail;
-  switch (run.status) {
-    case 'queued': return '排队等待 Runner';
-    case 'claimed':
-    case 'running': return '正在测试模型响应…';
-    case 'succeeded': return '模型已响应';
-    case 'failed': return `测试失败 · ${detail === 'Execution timed out' ? '请求超时' : detail || '模型调用失败'}`;
-    case 'lost': return detail === 'Runner lease expired' ? 'Runner 已失联' : detail || '测试未完成';
-    default: return runStatus(run.status);
-  }
 }
 
 const goodTones = new Set(['在线', 'CLI 已就绪', '额度可用', '已登录', '工作区就绪', '已通过', '已通知']);
@@ -139,9 +129,7 @@ export default function Console() {
   const [showLogin, setShowLogin] = useState(false);
   const [notice, setNotice] = useState('');
   const [machines, setMachines] = useState<Machine[]>();
-  const [engines, setEngines] = useState<Engine[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [agentChecks, setAgentChecks] = useState<Run[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState('');
@@ -166,20 +154,16 @@ export default function Console() {
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const [inventory, catalog, agentCatalog, w] = await Promise.all([
-          api<Machine[]>(token, '/machines').then(async machines => {
-            const single = machines.length === 1 ? machines[0] : undefined;
-            const [projects, checks] = await Promise.all([
-              single ? api<Project[]>(token, `/machines/${single.id}/projects`) : [],
-              single?.can_check_agents ? api<Run[]>(token, `/machines/${single.id}/agent-checks`) : [],
-            ]);
-            return { machines, projects, checks };
-          }),
-          api<Engine[]>(token, '/engines'), api<Agent[]>(token, '/agents'), api<Workflow[]>(token, '/workflows'),
+        const [inventory, agentCatalog, w] = await Promise.all([
+          api<Machine[]>(token, '/machines').then(async machines => ({
+            machines,
+            projects: machines.length === 1 ? await api<Project[]>(token, '/machines/' + machines[0].id + '/projects') : [],
+          })),
+          api<Agent[]>(token, '/agents'), api<Workflow[]>(token, '/workflows'),
         ]);
         if (disposed) return;
-        setMachines(inventory.machines); setProjects(inventory.projects); setAgentChecks(inventory.checks);
-        setEngines(catalog); setAgents(agentCatalog); setWorkflows(w);
+        setMachines(inventory.machines); setProjects(inventory.projects);
+        setAgents(agentCatalog); setWorkflows(w);
       } catch (error) {
         if (!disposed) setNotice((error as Error).message);
       } finally {
@@ -219,8 +203,6 @@ export default function Console() {
   const machine = machines?.length === 1 ? machines[0] : undefined;
   const machineOnline = !!machine && Date.now() - new Date(machine.seen).getTime() < 45000;
   const machineAgents = agents.filter(agent => machine?.agent_statuses?.[agent.id] || machine?.executors.includes(agent.id));
-  const machineTools = Object.entries(machine?.tools || {});
-  const machineEngines = engines.filter(engine => machine?.executors.includes(engine.id));
   const machineID = machine?.id;
   const selectedProject = projects.find(item => item.id === project);
   const projectReady = selectedProject?.status === 'ready';
@@ -278,7 +260,7 @@ export default function Console() {
     setNotice('');
     sessionStorage.removeItem('smitharness.operator');
     clearBriefChats();
-    setToken(''); setDraft(undefined); setMachines(undefined); setEngines([]); setAgents([]); setWorkflows([]); setAgentChecks([]);
+    setToken(''); setDraft(undefined); setMachines(undefined); setAgents([]); setWorkflows([]);
     setProjects([]); setProjectDraft(undefined); setProject('');
     setBrief(''); setView('workbench'); selectHistoryProject('');
   }
@@ -351,19 +333,14 @@ export default function Console() {
   }
 
   const saved = workflows.find(item => item.id === draft?.id && item.version === draft?.version);
-  const savedEngine = engines.find(engine => engine.id === (saved?.engine || 'godot'));
-  const engineChanged = saved && (saved.engine || 'godot') !== (draft?.engine || 'godot');
   const agentsByID = new Map(agents.map(agent => [agent.id, agent]));
-  const missingAgents = machine ? agents.filter(agent => saved?.steps.some(step => step.executor === agent.id || step.ci_repair_agent === agent.id) &&
+  const missingAgents = machine ? agents.filter(agent => saved?.steps.some(step => step.executor === agent.id) &&
     !machine.executors.includes(agent.id)) : [];
-  const projectMatches = selectedProject?.engine === savedEngine?.id;
+  const legacyEngineSteps = Boolean(saved?.steps.some(step => !executors[step.executor] && !agentsByID.has(step.executor)));
   const requiresRunnerUpdate = (!machine?.production_workflow && saved?.steps.some(step => step.merge_from?.length || step.qa_gate || step.export_game)) ||
-    (!machine?.workflow_review && saved?.steps.some(step => step.preflight || step.qa_rework));
-  const availableForRun = !requiresRunnerUpdate && !engineChanged && !missingAgents.length && savedEngine?.implemented && projectReady && projectMatches &&
-    (!saved?.steps.some(step => step.executor === 'engine' || step.executor === savedEngine.id) || machine?.executors.includes(savedEngine.id));
-  const engineName = (id = 'godot') => engines.find(engine => engine.id === id)?.name || id;
-  const executorName = (id: string) => executors[id] || agentsByID.get(id)?.name || engineName(id);
-  const executionEngine = engineName(execution?.workflow?.engine);
+    (!machine?.workflow_review && saved?.steps.some(step => step.qa_rework));
+  const availableForRun = !requiresRunnerUpdate && !missingAgents.length && !legacyEngineSteps && projectReady;
+  const executorName = (id: string) => executors[id] || agentsByID.get(id)?.name || legacyExecutors[id] || id;
   const attemptsByStep = new Map<string, Run[]>();
   for (const current of execution?.runs || []) {
     if (!current.step_id) continue;
@@ -378,7 +355,8 @@ export default function Console() {
   const canContinue = execution?.status === 'failed' && currentRuns.some(current => ['rejected', 'failed', 'lost', 'canceled'].includes(current.status));
   const resumeQA = canContinue && Object.values(execution?.qa_reviews || {}).some(review => review.phase !== 'rechecking');
   const deliveryFinished = execution?.status === 'succeeded' && execution.workflow?.steps.some(step => step.executor === 'notify' && completed.has(step.id));
-  const exportRun = currentRuns.find(item => item.status === 'succeeded' && item.result?.artifacts?.some(artifact => artifact.name === webBuild));
+  const exportRun = currentRuns.find(item => item.status === 'succeeded' && Boolean(webBuildArtifact(item.result?.artifacts)));
+  const exportArchive = webBuildArtifact(exportRun?.result?.artifacts);
   const qaRuns = (execution?.workflow?.steps || []).filter(step => step.qa_gate).map(step => attemptsByStep.get(step.id)?.[0]);
   const qaRun = qaRuns.find(item => item?.status === 'succeeded');
   const delivered = deliveryFinished && qaRuns.length > 0 && qaRuns.every(item => item?.status === 'succeeded');
@@ -420,7 +398,7 @@ export default function Console() {
               <strong>{machine.name}</strong>
               <span className={'state ' + (machineOnline ? 'good' : 'bad')}>{machineOnline ? '在线' : '离线'}</span>
             </div>
-            {!machineOnline && (machineAgents.length > 0 || machineEngines.length > 0 || machineTools.length > 0) && <p>以下为 Runner 上次上报的信息。</p>}
+            {!machineOnline && machineAgents.length > 0 && <p>以下为 Runner 上次上报的信息。</p>}
             <div className="machine-capabilities">
               <section aria-labelledby="machine-agents">
                 <h3 id="machine-agents">已安装的 Agent</h3>
@@ -429,47 +407,13 @@ export default function Console() {
                   const ready = machine.executors.includes(agent.id);
                   const account = status?.account ? agentAccountLabel[status.account] : '';
                   const availability = !ready ? 'CLI 未就绪' : account || 'CLI 已就绪';
-                  const check = agentChecks.find(run => run.spec.executor === agent.id);
-                  const checking = check && ['queued', 'claimed', 'running', 'canceling'].includes(check.status);
                   return <li key={agent.id}>
                     <div className="line"><strong>{agent.name}</strong><span className={'state ' + tone(availability)}>{availability}</span></div>
                     {status?.quotas?.length ? <ul className="agent-quotas">{status.quotas.map((quota, index) => <li key={index}>
                       {quotaText(quota)}{quota.resets_at ? ' · ' + new Date(quota.resets_at * 1000).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' }) + ' 重置' : ''}
-                    </li>)}</ul> : <>
-                      <div className="line agent-check"><p>额度未知</p><button
-                        disabled={busy || checking || !ready || !machineOnline || !machine.can_check_agents}
-                        title={machine.can_check_agents ? '发送一次短模型请求，可能消耗少量额度' : '更新 Runner 后可测试'}
-                        onClick={() => void action(async () => {
-                          const started = await api<Run>(token, `/machines/${machine.id}/agent-checks`, { executor: agent.id });
-                          setAgentChecks(current => [...current.filter(run => run.spec.executor !== agent.id), started]);
-                        })}>测试可用性</button></div>
-                      {check && <p role="status">{agentCheckStatus(check)}{check.finished_at && <> · <time dateTime={check.finished_at}>{runDate.format(new Date(check.finished_at))}</time></>}</p>}
-                    </>}
+                    </li>)}</ul> : <p>额度未知</p>}
                   </li>;
                 })}</ul>}
-              </section>
-              <section aria-labelledby="machine-engines">
-                <h3 id="machine-engines">游戏引擎</h3>
-                {machineEngines.length ? <ul className="machine-inventory">{machineEngines.map(engine => <li key={engine.id}>
-                  <div className="line"><strong>{engine.name}</strong><span className="state good">CLI 已就绪</span></div>
-                  {engine.id === 'godot' && <p>Godot MCP · {
-                    !machineOnline ? 'Runner 离线' : machine.godot_mcp === 'ready' ? '已接入' :
-                      machine.godot_mcp === 'unavailable' ? '连接失败' : '未配置'
-                  }{machineOnline && machine.godot_mcp === 'ready' && machine.godot_mcp_agents?.length
-                    ? ' · 开发 Agent ' + machine.godot_mcp_agents.map(executorName).join('、')
-                    : ''}</p>}
-                </li>)}</ul> : <p>暂无引擎记录</p>}
-              </section>
-              <section aria-labelledby="machine-tools">
-                <h3 id="machine-tools">工具</h3>
-                {machineTools.length ? <ul className="machine-inventory">{machineTools.map(([id, tool]) => <li key={id}>
-                  <div className="line"><strong>{id === 'blender' ? 'Blender' : id}</strong><span className={'state ' + (!machineOnline ? 'bad' : tool.status === 'ready' ? 'good' : 'warn')}>
-                    {!machineOnline ? 'Runner 离线' : tool.status === 'ready' ? 'MCP 已接入' : tool.status === 'unavailable' ? '连接失败' : '未配置'}
-                  </span></div>
-                  {id === 'blender' && <p>3D 建模 · GLB 导出</p>}
-                  {machineOnline && tool.status === 'ready' && <p>{tool.agents?.length
-                    ? '可用 Agent · ' + tool.agents.map(executorName).join('、') : '暂无可用 Agent'}</p>}
-                </li>)}</ul> : <p>Runner 尚未上报工具</p>}
               </section>
             </div>
           </article> : <p>{!machines ? '正在读取执行机器…' : machines.length === 0
@@ -484,16 +428,16 @@ export default function Console() {
           {machine && !machine.create_projects && <p>更新执行机器上的 Runner 后可创建项目。</p>}
           {projects.length > 0 && <label>选择项目<select value={selectedProject?.id || ''} onChange={event => setProject(event.target.value)}>
             <option value="">选择游戏项目</option>
-            {projects.map(item => <option key={item.id} value={item.id}>{item.name} · {engineName(item.engine)}{item.status === 'ready' ? '' : ' · ' + projectStatus[item.status]}</option>)}
+            {projects.map(item => <option key={item.id} value={item.id}>{item.name}{item.status === 'ready' ? '' : ' · ' + projectStatus[item.status]}</option>)}
           </select></label>}
           {machine && projects.length === 0 && <p>暂无游戏项目。</p>}
           {!machine && <p>接入执行机器后可查看和创建项目。</p>}
           {selectedProject && <div className="project-details">
-            <div className="line"><strong>{selectedProject.name === selectedProject.id ? engineName(selectedProject.engine) : selectedProject.id + ' · ' + engineName(selectedProject.engine)}</strong><span className={'state ' + tone(projectStatus[selectedProject.status])} role="status">{projectStatus[selectedProject.status]}</span></div>
+            <div className="line"><strong>{selectedProject.name === selectedProject.id ? selectedProject.id : selectedProject.name + ' · ' + selectedProject.id}</strong><span className={'state ' + tone(projectStatus[selectedProject.status])} role="status">{projectStatus[selectedProject.status]}</span></div>
             {selectedProject.workspace && <p>Git 工作区 <code>{selectedProject.workspace}</code></p>}
             {selectedProject.error && <p>{selectedProject.error}</p>}
             {selectedProject.status === 'failed' && machine?.create_projects && <button disabled={busy} onClick={() => void action(() => requestProject({
-              id: selectedProject.id, name: selectedProject.name, engine: selectedProject.engine,
+              id: selectedProject.id, name: selectedProject.name,
             }))}>重试创建</button>}
           </div>}
           {projectDraft && machine?.create_projects && <form className="project-details" onSubmit={event => {
@@ -503,9 +447,6 @@ export default function Console() {
             <div className="fields">
               <label>项目名称<input value={projectDraft.name} maxLength={40} required onChange={event => setProjectDraft({ ...projectDraft, name: event.target.value })} /></label>
               <label>项目标识<input value={projectDraft.id} pattern="[a-z0-9][a-z0-9\-]{0,47}" placeholder="例如 moon-power" maxLength={48} required onChange={event => setProjectDraft({ ...projectDraft, id: event.target.value })} /></label>
-              <label>项目引擎<select value={projectDraft.engine} onChange={event => setProjectDraft({ ...projectDraft, engine: event.target.value })}>
-                {engines.filter(engine => engine.implemented).map(engine => <option key={engine.id} value={engine.id}>{engine.name}</option>)}
-              </select></label>
             </div>
             <p>Runner 会以项目标识创建 Git 工作区并写入初始提交。</p>
             <button className="primary" disabled={busy || !projectDraft.name.trim()}>创建 Git 工作区</button>
@@ -515,19 +456,14 @@ export default function Console() {
         <section className="panel">
           <div className="line"><h2>工作流编辑</h2><button disabled={busy} onClick={() => void action(async () => {
             const original = await api<Workflow>(token, '/workflows/template');
-            setDraft({ ...original, engine: selectedProject?.engine || original.engine, id: original.id + '-' + newID().slice(0, 6) });
+            setDraft({ ...original, id: original.id + '-' + newID().slice(0, 6) });
           })}>从游戏模板创建</button></div>
           <label>已保存的工作流<select value={saved?.id || ''} onChange={event => setDraft(workflows.find(item => item.id === event.target.value))}><option value="">{workflows.length ? '选择工作流' : '暂无已保存的工作流'}</option>{workflows.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}</select></label>
           {draft && <>
-            <div className="fields"><label>工作流名称<input value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
-              <label>游戏引擎<select value={draft.engine || 'godot'} onChange={event => {
-                const previous = draft.engine || 'godot';
-                setDraft({ ...draft, engine: event.target.value, steps: draft.steps.map(step => step.executor === previous ? { ...step, executor: 'engine' } : step) });
-              }}>{engines.map(engine => <option key={engine.id} value={engine.id}>{engine.name}{engine.implemented ? '' : ' · 计划接入'}</option>)}</select></label></div>
-            {engines.some(engine => engine.id === draft.engine && !engine.implemented) && <p>该引擎可保存到工作流，接入 Runner 适配器后可运行。</p>}
+            <div className="fields"><label>工作流名称<input value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label></div>
             <div className="step-list">{draft.steps.map((step, index) => {
-              const engineStep = step.executor === 'engine' || step.executor === (draft.engine || 'godot');
               const automatic = step.executor === 'approval' || step.executor === 'notify';
+              const writableAgent = Boolean(!step.read_only && !step.qa_gate && agentsByID.has(step.executor));
               const sources = (step.depends_on || []).map(id => id.trim()).filter(id =>
                 draft.steps.some(source => source.id === id && source.executor !== 'approval' && source.executor !== 'notify'));
               return <fieldset key={index}>
@@ -535,19 +471,19 @@ export default function Console() {
               <div className="fields"><label>标识<input value={step.id} onChange={event => updateStep(index, { id: event.target.value })} /></label><label>名称<input value={step.name} onChange={event => updateStep(index, { name: event.target.value })} /></label><label>角色<input value={step.role} onChange={event => updateStep(index, { role: event.target.value })} /></label><label>执行方式<select value={step.executor} onChange={event => {
                 const executor = event.target.value;
                 const readOnly = Boolean(step.read_only && agentsByID.get(executor)?.read_only);
-                const isEngine = executor === 'engine' || executor === (draft.engine || 'godot');
                 const qaRework = Boolean(step.qa_rework && agentsByID.has(executor));
+                const qaGate = Boolean(step.qa_gate && (readOnly || qaRework));
+                const canExport = Boolean(agentsByID.has(executor) && !readOnly && !qaGate);
                 updateStep(index, {
-                  executor, read_only: readOnly, qa_gate: Boolean(step.qa_gate && (readOnly || qaRework)), qa_rework: qaRework,
-                  preflight: Boolean(step.preflight && !readOnly && agentsByID.has(executor)),
-                  export_game: Boolean(step.export_game && isEngine), ci_repair_agent: isEngine ? step.ci_repair_agent : '',
+                  executor, read_only: readOnly, qa_gate: qaGate, qa_rework: qaRework,
+                  export_game: Boolean(step.export_game && canExport),
                   ...(executor === 'approval' || executor === 'notify' ? { base_from: '', merge_from: [] } : {}),
                 });
               }}>
                 <option value="">选择 Agent 或执行方式</option>
                 <optgroup label="Agent">{agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</optgroup>
                 {Object.entries(executors).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-                {step.executor && !executors[step.executor] && !agentsByID.has(step.executor) && <option value={step.executor}>{engineName(step.executor)}</option>}
+                {step.executor && !executors[step.executor] && !agentsByID.has(step.executor) && <option value={step.executor}>{executorName(step.executor)}（旧版，请改选 Agent）</option>}
               </select></label></div>
               <div className="fields">
                 <label>前置步骤（逗号分隔）<input value={(step.depends_on || []).join(',')} onChange={event => updateStep(index, { depends_on: event.target.value.split(',') })} /></label>
@@ -563,16 +499,11 @@ export default function Console() {
                     merge_from: event.target.checked ? [...(step.merge_from || []), id] : (step.merge_from || []).filter(source => source !== id),
                   })} />{id}</label>)}
               </fieldset>}
-              {(!step.executor || agentsByID.has(step.executor)) && <label>任务说明<textarea value={step.prompt || ''} onChange={event => updateStep(index, { prompt: event.target.value })} /></label>}
-              {(!step.executor || agentsByID.get(step.executor)?.read_only) && <label className="check"><input type="checkbox" checked={step.read_only || false} onChange={event => updateStep(index, { read_only: event.target.checked, qa_gate: Boolean((event.target.checked || step.qa_rework) && step.qa_gate), preflight: event.target.checked ? false : step.preflight })} />只读验收</label>}
-              {(step.read_only || step.qa_rework) && <label className="check"><input type="checkbox" checked={step.qa_gate || false} disabled={step.qa_rework} onChange={event => updateStep(index, { qa_gate: event.target.checked, preflight: event.target.checked ? false : step.preflight })} />验收通过后才允许交付</label>}
-              {(!step.executor || agentsByID.has(step.executor)) && !step.read_only && !step.qa_gate && <label className="check"><input type="checkbox" checked={step.preflight || false} onChange={event => updateStep(index, { preflight: event.target.checked })} />提交给 CI 前检查编译与启动</label>}
-              {(!step.executor || agentsByID.has(step.executor)) && <label className="check"><input type="checkbox" checked={step.qa_rework || false} onChange={event => updateStep(index, { qa_rework: event.target.checked, qa_gate: event.target.checked || Boolean(step.read_only && step.qa_gate), preflight: event.target.checked ? false : step.preflight })} />验收失败后派发缺陷单并复验</label>}
-              {engineStep && <label className="check"><input type="checkbox" checked={step.export_game || false} onChange={event => updateStep(index, { export_game: event.target.checked })} />必须生成试玩包</label>}
-              {engineStep && <label>CI 失败处理 Agent<select value={step.ci_repair_agent || ''} onChange={event => updateStep(index, { ci_repair_agent: event.target.value })}>
-                <option value="">未指定（代码问题交给开发 Agent）</option>
-                {agents.map(agent => <option value={agent.id} key={agent.id}>{agent.name}</option>)}
-              </select></label>}
+              {!automatic && <label>任务说明<textarea value={step.prompt || ''} onChange={event => updateStep(index, { prompt: event.target.value })} /></label>}
+              {(!step.executor || agentsByID.get(step.executor)?.read_only) && <label className="check"><input type="checkbox" checked={step.read_only || false} onChange={event => updateStep(index, { read_only: event.target.checked, qa_gate: Boolean((event.target.checked || step.qa_rework) && step.qa_gate), export_game: event.target.checked ? false : step.export_game })} />只读验收</label>}
+              {(step.read_only || step.qa_rework) && <label className="check"><input type="checkbox" checked={step.qa_gate || false} disabled={step.qa_rework} onChange={event => updateStep(index, { qa_gate: event.target.checked, export_game: event.target.checked ? false : step.export_game })} />验收通过后才允许交付</label>}
+              {(!step.executor || agentsByID.has(step.executor)) && <label className="check"><input type="checkbox" checked={step.qa_rework || false} onChange={event => updateStep(index, { qa_rework: event.target.checked, qa_gate: event.target.checked || Boolean(step.read_only && step.qa_gate), export_game: event.target.checked ? false : step.export_game })} />验收失败后派发缺陷单并复验</label>}
+              {writableAgent && <label className="check"><input type="checkbox" checked={step.export_game || false} onChange={event => updateStep(index, { export_game: event.target.checked })} />收集网页试玩包（由 Agent 导出至 build/web/）</label>}
               <button className="text-button" disabled={draft.steps.length === 1} onClick={() => setDraft({ ...draft, steps: draft.steps.filter((_, i) => i !== index) })}>移除步骤</button>
             </fieldset>})}</div>
             <div className="actions"><button onClick={() => setDraft({ ...draft, steps: [...draft.steps, { id: 'step-' + newID().slice(0, 6), name: '', role: '', executor: '', depends_on: [] }] })}>添加步骤</button><button className="primary" disabled={busy || draft.steps.some(step => !step.executor)} onClick={() => void action(async () => {
@@ -600,15 +531,13 @@ export default function Console() {
               document.getElementById('tab-history')?.focus();
             });
           }}>
-            <p>{saved.name} · v{saved.version} · {savedEngine?.name}{selectedProject ? ' · ' + selectedProject.name : ''}</p>
+            <p>{saved.name} · v{saved.version}{selectedProject ? ' · ' + selectedProject.name : ''}</p>
             {!selectedProject && <p>在「游戏项目」中选择本次制作使用的 Git 工作区。</p>}
             {selectedProject && !projectReady && <p>Git 工作区就绪后可启动制作。</p>}
-            {selectedProject && !projectMatches && <p>此项目使用 {engineName(selectedProject.engine)}。请选择使用相同引擎的工作流。</p>}
-            {engineChanged && <p>保存引擎变更后可启动工作流。</p>}
+            {legacyEngineSteps && <p>此工作流包含旧版引擎步骤，请在「工作流编辑」中改选 Agent 并保存新版本。</p>}
             {missingAgents.length > 0 && <p>此 Runner 尚未发现 {missingAgents.map(agent => agent.name).join('、')}。</p>}
             {requiresRunnerUpdate && <p>此工作流需要新版 Runner。</p>}
-            {savedEngine && !savedEngine.implemented && <p>{savedEngine.name} 适配器计划接入，当前可编辑和保存此流程。</p>}
-            {projectReady && projectMatches && <p>执行时从项目当前已提交的 Git 版本创建独立工作区。</p>}
+            {projectReady && <p>执行时从项目当前已提交的 Git 版本创建独立工作区。</p>}
             <label>游戏简报<textarea rows={4} value={brief} onChange={event => setBrief(event.target.value)} required /></label>
             <button className="primary" disabled={busy || !availableForRun}>启动工作流</button>
           </form> : <p>先选择已保存的工作流。</p>}
@@ -642,8 +571,8 @@ export default function Console() {
               : '工作流已结束，未记录 QA 通过。'}</p>
             {(qaRun || exportRun) && <div className="actions">
               {qaRun && <button onClick={() => { if (qaRun.id !== runID) selectRun(qaRun.id); }}>查看 QA 报告</button>}
-              {exportRun && <>
-                <button disabled={busy} onClick={() => void action(() => downloadArtifact(exportRun.id, webBuild))}>下载试玩包</button>
+              {exportRun && exportArchive && <>
+                <button disabled={busy} onClick={() => void action(() => downloadArtifact(exportRun.id, exportArchive.name))}>下载试玩包</button>
                 <button className="preview-action" disabled={busy} onClick={() => void action(() => playBuild(exportRun.id))}>打开游戏试玩</button>
               </>}
             </div>}
@@ -651,15 +580,16 @@ export default function Console() {
           {execution?.workflow && <><details><summary>本次游戏简报</summary><pre>{execution.brief}</pre></details><ol className="timeline">{execution.workflow.steps.map(step => {
             const [current, ...history] = attemptsByStep.get(step.id) || [];
             const qaBuild = step.qa_gate && !deliveryFinished ? qaBuildFor(step, attemptsByStep, current) : undefined;
+            const qaBuildArchive = webBuildArtifact(qaBuild?.result?.artifacts);
             const review = ['running', 'waiting_qa'].includes(execution.status) ? execution.qa_reviews?.[step.id] : undefined;
             const reviewed = review ? [current, ...history].find(attempt => attempt?.id === review.run_id) : current;
             const repairs = [':triage', ':repair', ':fix:art', ':fix:audio', ':fix:develop'].flatMap(suffix => attemptsByStep.get(step.id + suffix) || []);
             const ready = step.executor === 'approval' && execution.status === 'running' && (step.depends_on || []).every(id => completed.has(id)) && !completed.has(step.id);
             const status = current?.status || (completed.has(step.id) ? 'succeeded' : ready ? 'ready' : 'waiting');
-            return <li key={step.id} data-tone={tone(runStatus(status, current?.result?.detail))}><div><strong>{step.name}</strong><p>{step.role} · {step.executor === 'engine' ? executionEngine : executorName(step.executor)} · {step.executor === 'notify' && completed.has(step.id) ? '已通知' : runStatus(status, current?.result?.detail)}{(current?.attempt ?? 1) > 1 && ` · 第 ${current.attempt} 次`}</p>
+            return <li key={step.id} data-tone={tone(runStatus(status, current?.result?.detail))}><div><strong>{step.name}</strong><p>{step.role} · {executorName(step.executor)} · {step.executor === 'notify' && completed.has(step.id) ? '已通知' : runStatus(status, current?.result?.detail)}{(current?.attempt ?? 1) > 1 && ` · 第 ${current.attempt} 次`}</p>
               {step.executor !== 'approval' && step.executor !== 'notify' && <RunTiming run={current} now={now} />}
-              {qaBuild && <div className="qa-preview">
-                <button disabled={busy} onClick={() => void action(() => downloadArtifact(qaBuild.id, webBuild))}>下载 QA 试玩包</button>
+              {qaBuild && qaBuildArchive && <div className="qa-preview">
+                <button disabled={busy} onClick={() => void action(() => downloadArtifact(qaBuild.id, qaBuildArchive.name))}>下载 QA 试玩包</button>
                 <button className="preview-action" disabled={busy} onClick={() => void action(() => playBuild(qaBuild.id))}>打开游戏试玩</button>
                 <span>CI 构建 <code title={qaBuild.result?.commit}>{qaBuild.result?.commit?.slice(0, 7)}</code> · 测试版</span>
               </div>}

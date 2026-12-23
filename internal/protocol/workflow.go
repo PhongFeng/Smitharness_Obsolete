@@ -6,20 +6,18 @@ import (
 )
 
 type Step struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Role          string   `json:"role"`
-	Executor      string   `json:"executor"`
-	Prompt        string   `json:"prompt,omitempty"`
-	ReadOnly      bool     `json:"read_only,omitempty"`
-	DependsOn     []string `json:"depends_on"`
-	BaseFrom      string   `json:"base_from,omitempty"`
-	MergeFrom     []string `json:"merge_from,omitempty"`
-	QAGate        bool     `json:"qa_gate,omitempty"`
-	ExportGame    bool     `json:"export_game,omitempty"`
-	CIRepairAgent string   `json:"ci_repair_agent,omitempty"`
-	Preflight     bool     `json:"preflight,omitempty"`
-	QARework      bool     `json:"qa_rework,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Role       string   `json:"role"`
+	Executor   string   `json:"executor"`
+	Prompt     string   `json:"prompt,omitempty"`
+	ReadOnly   bool     `json:"read_only,omitempty"`
+	DependsOn  []string `json:"depends_on"`
+	BaseFrom   string   `json:"base_from,omitempty"`
+	MergeFrom  []string `json:"merge_from,omitempty"`
+	QAGate     bool     `json:"qa_gate,omitempty"`
+	ExportGame bool     `json:"export_game,omitempty"`
+	QARework   bool     `json:"qa_rework,omitempty"`
 }
 
 type Bug struct {
@@ -57,7 +55,6 @@ type Workflow struct {
 	ID      string `json:"id"`
 	Version int    `json:"version"`
 	Name    string `json:"name"`
-	Engine  string `json:"engine,omitempty"`
 	Steps   []Step `json:"steps"`
 }
 

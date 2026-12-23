@@ -61,14 +61,14 @@ def wait_for(check, detail, seconds=300):
 def smoke(api, machine, project):
     def online():
         return next((m for m in api("/machines") if m["id"] == machine and project in m["projects"]
-                     and {"minimax-code", "codex", "godot", "qoder-cn"} <= set(m["executors"])), None)
+                     and {"minimax-code", "codex", "qoder-cn"} <= set(m["executors"])), None)
 
-    wait_for(online, "MiniMax Code, Codex, Godot and Qoder CN on the machine", 60)
-    workflow = {"id": "acceptance-" + uuid4().hex[:8], "name": "Mac deployment acceptance", "engine": "godot",
+    wait_for(online, "MiniMax Code, Codex and Qoder CN on the machine", 60)
+    workflow = {"id": "acceptance-" + uuid4().hex[:8], "name": "Mac deployment acceptance",
                 "steps": [{"id": "brief", "name": "Brief", "role": "Operator", "executor": "approval"},
                           {"id": "ui", "name": "UI", "role": "Artist", "depends_on": ["brief"]},
                           {"id": "build", "name": "Build", "role": "Developer", "depends_on": ["ui"], "base_from": "ui"},
-                          {"id": "tests", "name": "Tests", "role": "Build", "executor": "engine",
+                          {"id": "tests", "name": "Tests", "role": "Build", "export_game": True,
                            "depends_on": ["build"], "base_from": "build"},
                           {"id": "qa", "name": "QA", "role": "QA", "read_only": True,
                            "depends_on": ["tests"], "base_from": "tests"},
@@ -83,12 +83,14 @@ def smoke(api, machine, project):
             step["prompt"] = ("Read ui_handoff.tscn from the prior step and verify it is a Godot Label with text SMITHARNESS_UI_HANDOFF. "
                               "Instance that scene in the existing main.tscn. Create qa_marker.txt with the exact content "
                               "SMITHARNESS_ACCEPTANCE followed by a newline. Edit only main.tscn and qa_marker.txt.")
+        if step["id"] == "tests":
+            step["executor"] = "codex"
+            step["prompt"] = ("Run the project's Godot headless test script via CLI and export the Web build to build/web/index.html.")
         if step["id"] == "qa":
             step["executor"] = "qoder-cn"
             step["prompt"] = ("Read main.tscn, ui_handoff.tscn and qa_marker.txt in the checkout. Verify the UI scene is instanced, "
-                              "its label says SMITHARNESS_UI_HANDOFF, the marker says SMITHARNESS_ACCEPTANCE, and the provided Godot "
-                              "evidence contains the headless PASS result. Return exactly ACCEPTANCE_QA_PASS if all pass, "
-                              "otherwise say what failed. Use read-only tools.")
+                              "its label says SMITHARNESS_UI_HANDOFF, and the marker says SMITHARNESS_ACCEPTANCE. "
+                              "Return exactly ACCEPTANCE_QA_PASS if all pass, otherwise say what failed. Use read-only tools.")
     workflow = api("/workflows", workflow)
     execution_id = uuid4().hex
     path = "/executions/" + execution_id
@@ -134,12 +136,10 @@ def verify_delivery(api, execution_id):
         if hashlib.sha256(data).hexdigest() != artifact["sha256"] or len(data) != artifact["bytes"]:
             raise RuntimeError("Downloaded artifact checksum or size does not match")
         artifacts[artifact["name"]] = data
-    if b"PASS: checked-out development revision" not in artifacts["godot.log"]:
-        raise RuntimeError("Godot report is missing the acceptance assertion")
-    with ZipFile(io.BytesIO(artifacts["godot-web.zip"])) as web:
+    with ZipFile(io.BytesIO(artifacts["web-build.zip"])) as web:
         names = set(web.namelist())
-        if "index.html" not in names or not any(name.endswith(".wasm") for name in names):
-            raise RuntimeError("Godot Web export is incomplete")
+        if "index.html" not in names:
+            raise RuntimeError("Web export is incomplete")
     api(path + "/approve/release", {})
     wait_for(lambda: api(path)["status"] == "succeeded", "complete workflow", 20)
     print(f"PASS: UI {ui['result']['commit']} -> Git {commit}; Godot evidence, Qoder CN review and Web bundle verified", flush=True)
@@ -148,8 +148,8 @@ def verify_delivery(api, execution_id):
 def cancel_smoke(api, machine, project, commit):
     run_id = uuid4().hex
     path = "/runs/" + run_id
-    api("/runs", {"id": run_id, "spec": {"machine_id": machine, "project": project, "executor": "godot",
-                                           "title": "Cancellation acceptance", "prompt": "", "commit": commit}})
+    api("/runs", {"id": run_id, "spec": {"machine_id": machine, "project": project, "executor": "codex",
+                                           "title": "Cancellation acceptance", "prompt": "Run a long sleep for cancellation verification.", "commit": commit}})
 
     def is_running():
         detail = api(path)

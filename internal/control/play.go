@@ -39,8 +39,15 @@ func (a *API) authorizePlay(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusServiceUnavailable, "在线试玩尚未配置")
 		return
 	}
-	r.SetPathValue("name", protocol.WebBuildArchive)
-	artifact, err := a.runArtifact(r)
+	var artifact protocol.Artifact
+	var err error
+	for _, name := range []string{protocol.WebBuildArchive, protocol.LegacyWebBuildArchive} {
+		r.SetPathValue("name", name)
+		artifact, err = a.runArtifact(r)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		response(w, 0, nil, err)
 		return

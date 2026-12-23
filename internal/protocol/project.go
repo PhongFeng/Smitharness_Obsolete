@@ -3,9 +3,8 @@ package protocol
 const MaxProjects = 64
 
 type ProjectInput struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Engine string `json:"engine"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type GameProject struct {

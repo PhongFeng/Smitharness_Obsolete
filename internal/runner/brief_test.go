@@ -30,13 +30,12 @@ func (b briefTestBackend) Execute(_ context.Context, dir, prompt string, readOnl
 func TestProductAgentTurnUsesReadOnlyProject(t *testing.T) {
 	ctx := context.Background()
 	r := New(Config{State: t.TempDir()})
-	project := protocol.ProjectInput{ID: "game", Name: "Game", Engine: "godot"}
+	project := protocol.ProjectInput{ID: "game", Name: "Game"}
 	if err := r.provisionProject(ctx, project); err != nil {
 		t.Fatal(err)
 	}
-	r.engines["godot"] = godotEngine{}
 	run := protocol.Run{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Spec: protocol.Spec{
-		Project: project.ID, Engine: project.Engine, Executor: "qoder-cn", Prompt: "核心玩法", ReadOnly: true, BriefMode: "draft",
+		Project: project.ID, Executor: "qoder-cn", Prompt: "核心玩法", ReadOnly: true, BriefMode: "draft",
 	}}
 	r.backends["qoder-cn"] = briefTestBackend{}
 	emit := func(string, string) {}

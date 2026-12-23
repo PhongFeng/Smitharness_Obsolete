@@ -13,15 +13,18 @@ func (a *API) projects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) createProject(w http.ResponseWriter, r *http.Request) {
-	var input protocol.ProjectInput
-	if !read(w, r, &input) {
+	var raw struct {
+		protocol.ProjectInput
+		Engine string `json:"engine,omitempty"`
+	}
+	if !read(w, r, &raw) {
 		return
 	}
+	input := raw.ProjectInput
 	input.Name = strings.TrimSpace(input.Name)
-	engine, known := protocol.FindEngine(input.Engine)
 	if !idPattern.MatchString(r.PathValue("id")) || !slugPattern.MatchString(input.ID) ||
-		!validText(input.Name, 120) || !known || !engine.Implemented {
-		problem(w, http.StatusBadRequest, "请输入有效的项目名称、标识和已接入的游戏引擎")
+		!validText(input.Name, 120) {
+		problem(w, http.StatusBadRequest, "请输入有效的项目名称和标识")
 		return
 	}
 	err := a.store.RequestProject(r.Context(), r.PathValue("id"), input)

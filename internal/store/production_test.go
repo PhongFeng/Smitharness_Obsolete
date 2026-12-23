@@ -19,14 +19,14 @@ func TestContinueExecutionPreservesSuccessfulInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := enrolled.Machine.ID
-	if err := db.Heartbeat(ctx, machine, protocol.Heartbeat{Executors: []string{"codex", "godot"}, Projects: []string{"moon"}, ProductionWorkflow: true}); err != nil {
+	if err := db.Heartbeat(ctx, machine, protocol.Heartbeat{Executors: []string{"codex"}, Projects: []string{"moon"}, ProductionWorkflow: true}); err != nil {
 		t.Fatal(err)
 	}
 	w, err := db.SaveWorkflow(ctx, protocol.Workflow{ID: "resume", Name: "Game production", Steps: []protocol.Step{
 		{ID: "art", Executor: "codex"},
 		{ID: "audio", Executor: "codex"},
 		{ID: "develop", Executor: "codex", DependsOn: []string{"art", "audio"}, BaseFrom: "art", MergeFrom: []string{"audio"}},
-		{ID: "ci", Executor: "engine", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
+		{ID: "ci", Executor: "codex", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestProductionWorkflowJoinsInputsAndNotifies(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := enrolled.Machine.ID
-	if err := db.Heartbeat(ctx, machine, protocol.Heartbeat{Executors: []string{"codex", "godot"}, Projects: []string{"moon"}, ProductionWorkflow: true}); err != nil {
+	if err := db.Heartbeat(ctx, machine, protocol.Heartbeat{Executors: []string{"codex"}, Projects: []string{"moon"}, ProductionWorkflow: true}); err != nil {
 		t.Fatal(err)
 	}
 	w, err := db.SaveWorkflow(ctx, protocol.Workflow{ID: "production", Name: "Game production", Steps: []protocol.Step{
@@ -117,7 +117,7 @@ func TestProductionWorkflowJoinsInputsAndNotifies(t *testing.T) {
 		{ID: "art", Executor: "codex", DependsOn: []string{"producer"}, BaseFrom: "producer"},
 		{ID: "audio", Executor: "codex", DependsOn: []string{"producer"}, BaseFrom: "producer"},
 		{ID: "develop", Executor: "codex", DependsOn: []string{"art", "audio"}, BaseFrom: "art", MergeFrom: []string{"audio"}},
-		{ID: "ci", Executor: "engine", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
+		{ID: "ci", Executor: "codex", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
 		{ID: "qa", Executor: "codex", DependsOn: []string{"ci"}, BaseFrom: "ci", ReadOnly: true, QAGate: true},
 		{ID: "release", Executor: "notify", DependsOn: []string{"qa"}},
 	}})
@@ -157,7 +157,7 @@ func TestProductionWorkflowJoinsInputsAndNotifies(t *testing.T) {
 				t.Fatalf("developer did not receive both resource commits: %+v", run.Spec)
 			}
 		case "ci":
-			if !run.Spec.ExportGame || run.Spec.Executor != "godot" {
+			if !run.Spec.ExportGame || run.Spec.Executor != "codex" {
 				t.Fatalf("tests did not require a playable export: %+v", run.Spec)
 			}
 		case "qa":
@@ -195,90 +195,6 @@ func TestProductionWorkflowJoinsInputsAndNotifies(t *testing.T) {
 	}
 }
 
-func TestCIRepairChecksNewCommitBeforeQA(t *testing.T) {
-	ctx, db, _ := integrationStore(t)
-	machine, err := db.Enroll(ctx, "CI repair")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mid := machine.Machine.ID
-	if err := db.Heartbeat(ctx, mid, protocol.Heartbeat{Executors: []string{"godot", "qoder-cn", "minimax-code"}, Projects: []string{"moon"}, ProductionWorkflow: true, WorkflowReview: true}); err != nil {
-		t.Fatal(err)
-	}
-	workflow, err := db.SaveWorkflow(ctx, protocol.Workflow{ID: "repair", Name: "Repair", Steps: []protocol.Step{
-		{ID: "develop", Executor: "qoder-cn", Prompt: "Implement feature", Preflight: true},
-		{ID: "ci", Executor: "engine", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true, CIRepairAgent: "minimax-code"},
-		{ID: "qa", Executor: "qoder-cn", DependsOn: []string{"ci"}, BaseFrom: "ci", ReadOnly: true, QAGate: true},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eid := strings.Repeat("1", 32)
-	if _, err := db.StartExecution(ctx, protocol.ExecutionInput{ID: eid, WorkflowID: workflow.ID, Version: workflow.Version, MachineID: mid, Project: "moon", Brief: "Make a game"}); err != nil {
-		t.Fatal(err)
-	}
-	tick := func() {
-		t.Helper()
-		if err := db.Schedule(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	claim := func(step string) *protocol.Run {
-		t.Helper()
-		tick()
-		job, err := db.Claim(ctx, mid)
-		if err != nil || job == nil || job.StepID != step {
-			t.Fatalf("expected %s: %+v %v", step, job, err)
-		}
-		if err := db.Start(ctx, mid, job.ID, job.Lease); err != nil {
-			t.Fatal(err)
-		}
-		return job
-	}
-	report := func(job *protocol.Run, status, commit string, events ...protocol.Event) {
-		t.Helper()
-		result := &protocol.Result{Status: status, Detail: "fixture", Commit: commit}
-		if _, err := db.Report(ctx, mid, job.ID, protocol.Report{Lease: job.Lease, Result: result, Events: events}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bad, fixed := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	develop := claim("develop")
-	if !develop.Spec.Preflight {
-		t.Fatal("development missing engine preflight")
-	}
-	report(develop, "succeeded", bad)
-	ci := claim("ci")
-	report(ci, "failed", bad, protocol.Event{Seq: 1, Kind: "tool", Text: "godot --export-release Web index.html"},
-		protocol.Event{Seq: 2, Kind: "godot", Text: "No export template installed"})
-	tick()
-	if execution, err := db.Execution(ctx, eid); err != nil || execution.Status != "failed" || len(execution.Runs) != 2 {
-		t.Fatalf("an environment error unexpectedly scheduled a repair: %+v %v", execution, err)
-	}
-	if _, err := db.ContinueExecution(ctx, eid); err != nil {
-		t.Fatal(err)
-	}
-	ci = claim("ci")
-	report(ci, "failed", bad, protocol.Event{Seq: 1, Kind: "tool", Text: "godot --export-release Web index.html"},
-		protocol.Event{Seq: 2, Kind: "godot", Text: "The Web export preset references an invalid resource"})
-	tick()
-	tick()
-	repair := claim("ci:repair")
-	if repair.Spec.RepairOf != ci.ID || repair.Spec.Executor != "minimax-code" || repair.Spec.Commit != bad ||
-		!strings.Contains(repair.Spec.Prompt, "invalid resource") {
-		t.Fatalf("repair did not get the CI input and diagnostic: %+v", repair.Spec)
-	}
-	report(repair, "succeeded", fixed)
-	rebuild := claim("ci")
-	if rebuild.Attempt != ci.Attempt+1 || rebuild.Spec.Commit != fixed || !rebuild.Spec.ExportGame {
-		t.Fatalf("CI did not rebuild the fixed commit: %+v", rebuild)
-	}
-	report(rebuild, "succeeded", fixed)
-	if qa := claim("qa"); qa.Spec.Commit != fixed {
-		t.Fatalf("QA did not get the verified commit: %+v", qa.Spec)
-	}
-}
-
 func TestQAReworkRoutesAudioAndVerifiesRebuiltRevision(t *testing.T) {
 	for _, scenario := range []string{"direct", "mixed_environment", "product_agent", "product_operator", "round_limit", "no_changes", "legacy_environment", "interrupted_rework", "interrupted_triage", "deferred_environment"} {
 		t.Run(scenario, func(t *testing.T) { testQARework(t, scenario) })
@@ -292,14 +208,14 @@ func testQARework(t *testing.T, scenario string) {
 		t.Fatal(err)
 	}
 	mid := enrollment.Machine.ID
-	if err := db.Heartbeat(ctx, mid, protocol.Heartbeat{Executors: []string{"godot", "qoder-cn", "codex", "minimax-code"}, Projects: []string{"moon"}, ProductionWorkflow: true, WorkflowReview: true}); err != nil {
+	if err := db.Heartbeat(ctx, mid, protocol.Heartbeat{Executors: []string{"qoder-cn", "codex", "minimax-code"}, Projects: []string{"moon"}, ProductionWorkflow: true, WorkflowReview: true}); err != nil {
 		t.Fatal(err)
 	}
 	w, err := db.SaveWorkflow(ctx, protocol.Workflow{ID: "rework", Name: "Rework", Steps: []protocol.Step{
 		{ID: "producer", Executor: "codex"},
 		{ID: "audio", Executor: "qoder-cn", DependsOn: []string{"producer"}},
-		{ID: "develop", Executor: "codex", DependsOn: []string{"audio"}, BaseFrom: "audio", Preflight: true},
-		{ID: "ci", Executor: "engine", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
+		{ID: "develop", Executor: "codex", DependsOn: []string{"audio"}, BaseFrom: "audio"},
+		{ID: "ci", Executor: "codex", DependsOn: []string{"develop"}, BaseFrom: "develop", ExportGame: true},
 		{ID: "qa", Executor: "minimax-code", DependsOn: []string{"ci"}, BaseFrom: "ci", QAGate: true, QARework: true},
 		{ID: "release", Executor: "notify", DependsOn: []string{"qa"}},
 	}})
@@ -339,7 +255,7 @@ func testQARework(t *testing.T, scenario string) {
 	report(claim("producer", "", "codex"), "succeeded", build)
 	report(claim("audio", "", "qoder-cn"), "succeeded", audio)
 	report(claim("develop", audio, "codex"), "succeeded", build)
-	report(claim("ci", build, "godot"), "succeeded", build)
+	report(claim("ci", build, "codex"), "succeeded", build)
 	qa := claim("qa", build, "minimax-code")
 	bug := protocol.Bug{Owner: "audio", Title: "Music missing", Steps: "Enter a level", Expected: "Music loops", Actual: "Silence"}
 	ticketID := "QA-" + qa.ID[:7] + "-1"
@@ -459,11 +375,8 @@ func testQARework(t *testing.T, scenario string) {
 	}
 	report(asset, "succeeded", fix)
 	develop := claim("qa:fix:develop", fix, "codex")
-	if !develop.Spec.Preflight {
-		t.Fatal("rework bypassed development check")
-	}
 	report(develop, "succeeded", integrated)
-	rebuild := claim("ci", integrated, "godot")
+	rebuild := claim("ci", integrated, "codex")
 	if rebuild.Spec.RecheckOf != qa.ID || !rebuild.Spec.ExportGame {
 		t.Fatalf("missing CI recheck: %+v", rebuild.Spec)
 	}
@@ -524,7 +437,7 @@ func testQARework(t *testing.T, scenario string) {
 		report(review, "failed", integrated, bug)
 		next := strings.Repeat("e", 40)
 		report(claim("qa:fix:develop", integrated, "codex"), "succeeded", next)
-		report(claim("ci", next, "godot"), "succeeded", next)
+		report(claim("ci", next, "codex"), "succeeded", next)
 		last := claim("qa", next, "minimax-code")
 		report(last, "failed", next, bug)
 		tick()

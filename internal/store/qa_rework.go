@@ -201,7 +201,7 @@ func routeQABugs(p qaPlan, e protocol.Execution, runs map[string]protocol.Run, q
 		}
 		p.stepID = triageID
 		p.spec = protocol.Spec{
-			Project: e.Project, MachineID: e.MachineID, Engine: e.Workflow.Engine, Executor: agent.ID, ReadOnly: agent.ReadOnly,
+			Project: e.Project, MachineID: e.MachineID, Executor: agent.ID, ReadOnly: agent.ReadOnly,
 			Commit: ci.Result.Commit, RepairOf: qa.ID, Title: "产品分诊 QA 缺陷",
 			Prompt: "阅读已确认的项目需求与验收标准，为以下每个编号指定一个主责和必要的协作角色。请勿修改项目。只输出 JSON 对象，键为缺陷编号，值格式为 {\"owner\":\"develop\",\"helpers\":[\"audio\"]}。可用角色：" + strings.Join(p.Roles, ", ") + "。如果需要人工澄清，输出 {}。\n游戏简报：\n" + e.Brief + "\n" + bugEvidence(ambiguous),
 		}
@@ -285,7 +285,7 @@ func bugEvidence(bugs []protocol.Bug) string {
 
 func handleStepFailure(ctx context.Context, tx pgx.Tx, e protocol.Execution, step protocol.Step, runs map[string]protocol.Run, manual bool) (bool, error) {
 	if !step.QARework {
-		return handleCIFailure(ctx, tx, e, step, runs, manual)
+		return false, nil
 	}
 	p := planQA(e, step, runs, manual)
 	if p.Phase == "" {

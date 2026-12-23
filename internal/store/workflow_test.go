@@ -70,36 +70,25 @@ func TestWorkflowGatesAndCommitHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := enrollment.Machine.ID
-	if err := db.Heartbeat(ctx, machine, protocol.Heartbeat{Executors: []string{"minimax-code", "codex", "godot", "qoder-cn"}, Projects: []string{"moon"}}); err != nil {
+	if err := db.Heartbeat(ctx, machine, protocol.Heartbeat{Executors: []string{"minimax-code", "codex", "qoder-cn"}, Projects: []string{"moon"}}); err != nil {
 		t.Fatal(err)
 	}
 	w, err := db.SaveWorkflow(ctx, protocol.Workflow{ID: "moon", Name: "Moon", Steps: []protocol.Step{
 		{ID: "brief", Name: "Brief", Executor: "approval"},
 		{ID: "ui", Name: "UI", Executor: "minimax-code", DependsOn: []string{"brief"}},
 		{ID: "build", Name: "Build", Executor: "codex", DependsOn: []string{"ui"}, BaseFrom: "ui"},
-		{ID: "test", Name: "Test", Executor: "engine", DependsOn: []string{"build"}, BaseFrom: "build"},
+		{ID: "test", Name: "Test", Executor: "codex", DependsOn: []string{"build"}, BaseFrom: "build"},
 		{ID: "review", Name: "Review", Executor: "qoder-cn", DependsOn: []string{"test"}, BaseFrom: "test", ReadOnly: true},
 		{ID: "publish", Name: "Publish", Executor: "approval", DependsOn: []string{"review"}},
 	}})
-	if err != nil || w.Version != 1 || w.Engine != "godot" {
+	if err != nil || w.Version != 1 {
 		t.Fatalf("save workflow: %+v %v", w, err)
 	}
 	id, _ := newID()
-	input := protocol.ExecutionInput{ID: id, WorkflowID: w.ID, Version: w.Version, MachineID: machine, Project: "moon", Brief: "Build a Godot room"}
-	planned := w
-	planned.ID, planned.Version, planned.Engine = "future", 0, "unity"
-	planned, err = db.SaveWorkflow(ctx, planned)
-	if err != nil || planned.Engine != "unity" {
-		t.Fatalf("save planned engine: %+v %v", planned, err)
-	}
+	input := protocol.ExecutionInput{ID: id, WorkflowID: w.ID, Version: w.Version, MachineID: machine, Project: "moon", Brief: "Build a room"}
 	blocked := input
-	blocked.WorkflowID, blocked.Version = planned.ID, planned.Version
-	if _, err := db.StartExecution(ctx, blocked); !errors.Is(err, ErrEngineUnavailable) {
-		t.Fatalf("execution accepted with no engine adapter: %v", err)
-	}
-	blocked = input
 	blocked.Project = "unregistered"
-	if _, err := db.StartExecution(ctx, blocked); !errors.Is(err, ErrProjectEngine) {
+	if _, err := db.StartExecution(ctx, blocked); !errors.Is(err, ErrProjectUnavailable) {
 		t.Fatalf("execution accepted without matching project: %v", err)
 	}
 	missing := w
@@ -147,15 +136,15 @@ func TestWorkflowGatesAndCommitHandoff(t *testing.T) {
 		if err != nil || job == nil || job.StepID != step {
 			t.Fatalf("claim %s: %+v %v", step, job, err)
 		}
-		if step == "test" && (job.Spec.Executor != "godot" || job.Spec.Engine != "godot") {
-			t.Fatalf("test job did not resolve to the chosen engine: %+v", job.Spec)
+		if step == "test" && job.Spec.Executor != "codex" {
+			t.Fatalf("test job did not use its Agent executor: %+v", job.Spec)
 		}
 		wantBase := map[string]string{"ui": "", "build": uiSHA, "test": sha, "review": sha}
 		if job.Spec.Commit != wantBase[step] {
 			t.Fatalf("step %s commit: %s", step, job.Spec.Commit)
 		}
-		if step == "review" && (!strings.Contains(job.Spec.Prompt, "PASS 1/10") || strings.Contains(job.Spec.Prompt, "Export progress")) {
-			t.Fatal("QA should receive test evidence without the later export output")
+		if step == "review" && !strings.Contains(job.Spec.Prompt, "PASS 1/10") {
+			t.Fatal("QA should receive test evidence from upstream step")
 		}
 		if err := db.Start(ctx, machine, job.ID, job.Lease); err != nil {
 			t.Fatal(err)
@@ -166,12 +155,7 @@ func TestWorkflowGatesAndCommitHandoff(t *testing.T) {
 		}
 		if step == "test" {
 			report.Events = []protocol.Event{
-				{Seq: 1, Kind: "tool", Text: "godot --script res://test.gd"},
-				{Seq: 2, Kind: "godot", Text: "PASS 1/10"},
-				{Seq: 3, Kind: "tool", Text: "godot --export-release Web /tmp/index.html"},
-			}
-			for seq := 4; seq <= 30; seq++ {
-				report.Events = append(report.Events, protocol.Event{Seq: seq, Kind: "godot", Text: "Export progress"})
+				{Seq: 1, Kind: "test", Text: "PASS 1/10"},
 			}
 		}
 		if _, err := db.Report(ctx, machine, job.ID, report); err != nil {

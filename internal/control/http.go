@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -42,8 +41,6 @@ func New(db *store.Store, operatorToken, artifacts, playOrigin string) http.Hand
 	mux.HandleFunc("GET /api/v1/public/overview", a.publicOverview)
 	mux.HandleFunc("GET /api/v1/machines", a.asOperator(a.machines))
 	mux.HandleFunc("POST /api/v1/machines", a.asOperator(a.enroll))
-	mux.HandleFunc("GET /api/v1/machines/{id}/agent-checks", a.asOperator(a.agentChecks))
-	mux.HandleFunc("POST /api/v1/machines/{id}/agent-checks", a.asOperator(a.checkAgent))
 	mux.HandleFunc("GET /api/v1/machines/{id}/projects", a.asOperator(a.projects))
 	mux.HandleFunc("POST /api/v1/machines/{id}/projects", a.asOperator(a.createProject))
 	mux.HandleFunc("GET /api/v1/machines/{id}/projects/{project}/commits", a.asOperator(a.projectCommits))
@@ -59,9 +56,6 @@ func New(db *store.Store, operatorToken, artifacts, playOrigin string) http.Hand
 	mux.HandleFunc("GET /api/v1/workflows", a.asOperator(a.workflows))
 	mux.HandleFunc("GET /api/v1/agents", a.asOperator(func(w http.ResponseWriter, _ *http.Request) {
 		send(w, http.StatusOK, protocol.Agents)
-	}))
-	mux.HandleFunc("GET /api/v1/engines", a.asOperator(func(w http.ResponseWriter, _ *http.Request) {
-		send(w, http.StatusOK, protocol.Engines)
 	}))
 	mux.HandleFunc("GET /api/v1/workflows/template", a.asOperator(a.template))
 	mux.HandleFunc("POST /api/v1/workflows", a.asOperator(a.saveWorkflow))
@@ -104,7 +98,7 @@ func response(w http.ResponseWriter, status int, value any, err error) {
 		send(w, status, value)
 	case errors.Is(err, store.ErrConflict):
 		problem(w, http.StatusConflict, "Run state or lease changed")
-	case errors.Is(err, store.ErrEngineUnavailable), errors.Is(err, store.ErrProjectEngine), errors.Is(err, store.ErrAgentUnavailable),
+	case errors.Is(err, store.ErrProjectUnavailable), errors.Is(err, store.ErrAgentUnavailable),
 		errors.Is(err, store.ErrBriefUnavailable), errors.Is(err, store.ErrProductionUnavailable):
 		problem(w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrProjectExists), errors.Is(err, store.ErrProjectLimit), errors.Is(err, store.ErrProjectCreation):
@@ -219,15 +213,13 @@ func (a *API) createRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func validSpec(spec protocol.Spec) bool {
-	engine, known := protocol.FindEngine(protocol.EngineID(spec.Engine))
 	agent, usesAgent := protocol.FindAgent(spec.Executor)
-	return idPattern.MatchString(spec.MachineID) && slugPattern.MatchString(spec.Project) && validExecutor(spec.Executor) &&
-		spec.BriefMode == "" && spec.RepairOf == "" && spec.QADispatch == "" && spec.RecheckOf == "" && !spec.Preflight && !spec.QARework && !spec.AgentCheck &&
+	return idPattern.MatchString(spec.MachineID) && slugPattern.MatchString(spec.Project) && usesAgent &&
+		spec.BriefMode == "" && spec.RepairOf == "" && spec.QADispatch == "" && spec.RecheckOf == "" && !spec.QARework &&
 		len(spec.MergeCommits) == 0 && !spec.QAGate && !spec.ExportGame &&
-		known && engine.Implemented && (usesAgent || spec.Executor == engine.ID) &&
 		(!spec.ReadOnly || agent.ReadOnly) &&
-		validText(spec.Title, 200) && len(spec.Prompt) <= 16000 && !strings.ContainsRune(spec.Prompt, 0) &&
-		(!usesAgent || validText(spec.Prompt, 16000)) && (spec.Commit == "" || commitPattern.MatchString(spec.Commit))
+		validText(spec.Title, 200) && validText(spec.Prompt, 16000) &&
+		(spec.Commit == "" || commitPattern.MatchString(spec.Commit))
 }
 
 func validText(s string, max int) bool {
@@ -235,9 +227,8 @@ func validText(s string, max int) bool {
 }
 
 func validExecutor(key string) bool {
-	engine, ok := protocol.FindEngine(key)
 	_, agent := protocol.FindAgent(key)
-	return agent || ok && engine.Implemented
+	return agent
 }
 
 func (a *API) runs(w http.ResponseWriter, r *http.Request) {
@@ -271,49 +262,39 @@ func (a *API) cancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) heartbeat(w http.ResponseWriter, r *http.Request, id string) {
-	var h protocol.Heartbeat
-	if !read(w, r, &h) {
+	var raw struct {
+		protocol.Heartbeat
+		ProjectEngines json.RawMessage `json:"project_engines,omitempty"`
+		CanCheckAgents bool            `json:"can_check_agents,omitempty"`
+		Tools          json.RawMessage `json:"tools,omitempty"`
+		GodotMCP       string          `json:"godot_mcp,omitempty"`
+		GodotMCPAgents []string        `json:"godot_mcp_agents,omitempty"`
+	}
+	if !read(w, r, &raw) {
 		return
 	}
-	if len(h.Executors) > len(protocol.Agents)+len(protocol.Engines) || len(h.Projects) > protocol.MaxProjects ||
-		len(h.ProjectEngines) > len(h.Projects) || len(h.ProjectWorkspaces) > len(h.Projects) {
+	h := raw.Heartbeat
+	if len(h.Executors) > len(protocol.Agents)+8 || len(h.Projects) > protocol.MaxProjects ||
+		len(h.ProjectWorkspaces) > len(h.Projects) {
 		problem(w, http.StatusBadRequest, "Heartbeat too large")
 		return
 	}
+	filtered := make([]string, 0, len(h.Executors))
 	for _, key := range h.Executors {
-		if !validExecutor(key) {
-			problem(w, http.StatusBadRequest, "Unknown executor")
-			return
+		if validExecutor(key) {
+			filtered = append(filtered, key)
+			continue
 		}
+		if key == "godot" || key == "unreal" || key == "unity" || key == "cocos" {
+			continue
+		}
+		problem(w, http.StatusBadRequest, "Unknown executor")
+		return
 	}
+	h.Executors = filtered
 	if !validAgentStatuses(h.AgentStatuses) {
 		problem(w, http.StatusBadRequest, "Invalid Agent statuses")
 		return
-	}
-	if h.GodotMCP != "" && h.GodotMCP != "ready" && h.GodotMCP != "unavailable" {
-		problem(w, http.StatusBadRequest, "Invalid Godot MCP status")
-		return
-	}
-	for id, tool := range h.Tools {
-		if id != "blender" || !slices.Contains([]string{"ready", "unavailable", "unconfigured"}, tool.Status) {
-			problem(w, http.StatusBadRequest, "Invalid tool status")
-			return
-		}
-		for i, agent := range tool.Agents {
-			if tool.Status != "ready" || !slices.Contains(protocol.WorkspaceMCPAgents, agent) || !slices.Contains(h.Executors, agent) || slices.Contains(tool.Agents[:i], agent) {
-				problem(w, http.StatusBadRequest, "Invalid tool agent")
-				return
-			}
-		}
-	}
-	mcpAgents := make(map[string]bool)
-	for _, key := range h.GodotMCPAgents {
-		_, known := protocol.FindAgent(key)
-		if h.GodotMCP != "ready" || !known || !slices.Contains(h.Executors, key) || mcpAgents[key] {
-			problem(w, http.StatusBadRequest, "Invalid Godot MCP agents")
-			return
-		}
-		mcpAgents[key] = true
 	}
 	projects := make(map[string]bool, len(h.Projects))
 	for _, key := range h.Projects {
@@ -322,12 +303,6 @@ func (a *API) heartbeat(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 		projects[key] = true
-	}
-	for key, id := range h.ProjectEngines {
-		if _, ok := protocol.FindEngine(id); !ok || !projects[key] {
-			problem(w, http.StatusBadRequest, "Invalid project engine binding")
-			return
-		}
 	}
 	for key, workspace := range h.ProjectWorkspaces {
 		if !projects[key] || !validText(workspace, 4096) {
@@ -339,9 +314,6 @@ func (a *API) heartbeat(w http.ResponseWriter, r *http.Request, id string) {
 		result.Error != "" && !validText(result.Error, 1800)) {
 		problem(w, http.StatusBadRequest, "Invalid project result")
 		return
-	}
-	if h.Executors == nil {
-		h.Executors = []string{}
 	}
 	if h.Projects == nil {
 		h.Projects = []string{}

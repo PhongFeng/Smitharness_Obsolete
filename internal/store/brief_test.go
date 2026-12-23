@@ -32,7 +32,7 @@ func TestProductAgentRunUsesCompatibleRunner(t *testing.T) {
 		t.Fatalf("old Runner accepted product dialogue: %v", err)
 	}
 	reportCapabilities(true)
-	if run, err := db.CreateBriefRun(ctx, id, spec); err != nil || run.Spec.Engine != "godot" {
+	if run, err := db.CreateBriefRun(ctx, id, spec); err != nil || run.ID != id {
 		t.Fatalf("could not queue product dialogue: %+v, %v", run, err)
 	}
 	reportCapabilities(false)

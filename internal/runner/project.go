@@ -15,7 +15,7 @@ import (
 )
 
 const projectMarker = ".git/smitharness-managed"
-const starterTest = "tests/smoke.gd"
+const starterReadme = "README.md"
 
 func (r *Runner) managedProject(key string) (Project, bool) {
 	if !projectKey.MatchString(key) {
@@ -34,16 +34,14 @@ func (r *Runner) managedProject(key string) (Project, bool) {
 	if err != nil || !markerInfo.Mode().IsRegular() {
 		return Project{}, false
 	}
-	return Project{Repository: repo, Engine: protocol.DefaultEngine, TestScript: starterTest}, true
+	return Project{Repository: repo}, true
 }
 
 func (r *Runner) updateProjects(heartbeat *protocol.Heartbeat) {
 	heartbeat.Projects = []string{}
-	heartbeat.ProjectEngines = make(map[string]string)
 	heartbeat.ProjectWorkspaces = make(map[string]string)
 	add := func(key string, project Project) {
 		heartbeat.Projects = append(heartbeat.Projects, key)
-		heartbeat.ProjectEngines[key] = project.Engine
 		heartbeat.ProjectWorkspaces[key] = project.Repository
 	}
 	for key, project := range r.cfg.Projects {
@@ -78,8 +76,8 @@ func (r *Runner) initializeProject(ctx context.Context, request protocol.Project
 }
 
 func (r *Runner) provisionProject(ctx context.Context, project protocol.ProjectInput) error {
-	if !projectKey.MatchString(project.ID) || project.Engine != protocol.DefaultEngine {
-		return errors.New("unsupported project ID or engine")
+	if !projectKey.MatchString(project.ID) {
+		return errors.New("unsupported project ID")
 	}
 	if _, exists := r.cfg.Projects[project.ID]; exists {
 		return errors.New("project ID is already configured on this Runner")
@@ -110,26 +108,24 @@ func (r *Runner) provisionProject(ctx context.Context, project protocol.ProjectI
 	if _, err := git(ctx, stage, "-c", "init.defaultBranch=main", "init", "--template=", "--object-format=sha1"); err != nil {
 		return err
 	}
-	if err := os.Mkdir(filepath.Join(stage, "tests"), 0700); err != nil {
-		return err
+	title := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(strings.TrimSpace(project.Name))
+	if title == "" {
+		title = project.ID
 	}
-	// Godot uses quoted string values in project.godot. Keep its title on one line.
-	title := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\r", " ", "\n", " ", "\t", " ").Replace(project.Name)
 	files := map[string]string{
-		".gitignore":    "/.godot/\n",
-		"project.godot": "config_version=5\n\n[application]\n\nconfig/name=\"" + title + "\"\n\n[rendering]\n\nrenderer/rendering_method=\"gl_compatibility\"\n",
-		starterTest:     "extends SceneTree\n\nfunc _initialize() -> void:\n\tquit(0 if ProjectSettings.get_setting(\"application/config/name\", \"\") != \"\" else 1)\n",
+		".gitignore":  "/build/\n/.godot/\n",
+		starterReadme: "# " + title + "\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(stage, name), []byte(content), 0600); err != nil {
 			return err
 		}
 	}
-	if _, err := git(ctx, stage, "add", "-f", "--", ".gitignore", "project.godot", starterTest); err != nil {
+	if _, err := git(ctx, stage, "add", "-f", "--", ".gitignore", starterReadme); err != nil {
 		return err
 	}
 	if _, err := git(ctx, stage, "-c", "user.name=Smitharness", "-c", "user.email=smitharness@localhost", "-c", "commit.gpgsign=false",
-		"-c", "core.hooksPath=.git/hooks", "commit", "-m", "Initialize Godot project"); err != nil {
+		"-c", "core.hooksPath=.git/hooks", "commit", "-m", "Initialize project workspace"); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(stage, projectMarker), nil, 0600); err != nil {

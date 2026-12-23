@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -31,13 +30,10 @@ const (
 )
 
 type Runner struct {
-	cfg            Config
-	client         *http.Client
-	backends       map[string]Backend
-	engines        map[string]engineAdapter
-	agentPaths     map[string]string
-	godotMCPAgents map[string]bool
-	blenderReady   atomic.Bool
+	cfg        Config
+	client     *http.Client
+	backends   map[string]Backend
+	agentPaths map[string]string
 }
 
 var errLease = errors.New("run lease no longer active")
@@ -53,11 +49,11 @@ func New(cfg Config) *Runner {
 		client.Transport = transport
 	}
 	return &Runner{cfg: cfg, client: client,
-		backends: make(map[string]Backend), engines: make(map[string]engineAdapter), agentPaths: make(map[string]string)}
+		backends: make(map[string]Backend), agentPaths: make(map[string]string)}
 }
 
 func (r *Runner) Detect(ctx context.Context) protocol.Heartbeat {
-	h := protocol.Heartbeat{Executors: []string{}, AgentStatuses: make(map[string]protocol.AgentStatus), BriefChat: true, ProductionWorkflow: true, WorkflowReview: true, CanCheckAgents: true}
+	h := protocol.Heartbeat{Executors: []string{}, AgentStatuses: make(map[string]protocol.AgentStatus), BriefChat: true, ProductionWorkflow: true, WorkflowReview: true}
 	_, gitErr := findCommand("", "git")
 	h.CreateProjects = gitErr == nil
 	r.updateProjects(&h)
@@ -84,42 +80,6 @@ func (r *Runner) Detect(ctx context.Context) protocol.Heartbeat {
 			h.AgentStatuses[key] = protocol.AgentStatus{Account: "signed_in"}
 		}
 	}
-	for key, adapter := range engineAdapters {
-		path, err := findCommand(r.cfg.Commands[key], adapter.commands...)
-		if err == nil {
-			check, cancel := context.WithTimeout(ctx, 8*time.Second)
-			err = adapter.create(path).Probe(check)
-			cancel()
-		}
-		if err != nil {
-			slog.Info("engine command unavailable", "engine", key, "error", err)
-			path = ""
-		} else {
-			h.Executors = append(h.Executors, key)
-		}
-		r.engines[key] = adapter.create(path)
-	}
-	r.godotMCPAgents = make(map[string]bool)
-	if tool := r.cfg.Commands["godot-mcp"]; tool != "" {
-		h.GodotMCP = "unavailable"
-		if godot, ok := r.engines["godot"].(godotEngine); ok && godot.command != "" {
-			check, cancel := context.WithTimeout(ctx, 8*time.Second)
-			err := probeGodotMCP(check, tool, godot.command)
-			cancel()
-			if err != nil {
-				slog.Info("Godot MCP probe failed", "error", err)
-			} else {
-				h.GodotMCP = "ready"
-				for _, key := range protocol.WorkspaceMCPAgents {
-					if r.backends[key] != nil {
-						r.godotMCPAgents[key] = true
-						h.GodotMCPAgents = append(h.GodotMCPAgents, key)
-					}
-				}
-			}
-		}
-	}
-	h.Tools = map[string]protocol.ToolStatus{"blender": r.probeBlender(ctx)}
 	return h
 }
 
@@ -203,7 +163,7 @@ func (r *Runner) uploadArtifact(ctx context.Context, job protocol.Run, artifact 
 func (r *Runner) Run(ctx context.Context) error {
 	h := r.Detect(ctx)
 	if len(h.Executors) == 0 && len(h.AgentStatuses) == 0 {
-		return errors.New("no usable Agent or game engine command found")
+		return errors.New("no usable Agent CLI found")
 	}
 	slog.Info("starting runner", "executors", h.Executors, "projects", h.Projects)
 	loop, stop := context.WithCancelCause(ctx)
@@ -211,11 +171,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	connected := make(chan struct{})
 	agentStatuses := make(chan map[string]protocol.AgentStatus, 1)
 	go r.pollAgentStatuses(loop, h.AgentStatuses, agentStatuses)
-	toolStatuses := make(chan protocol.ToolStatus, 1)
-	if r.cfg.Commands["blender-mcp"] != "" {
-		go r.pollBlender(loop, toolStatuses)
-	}
-	go r.heartbeats(loop, stop, h, agentStatuses, toolStatuses, connected)
+	go r.heartbeats(loop, stop, h, agentStatuses, connected)
 	select {
 	case <-loop.Done():
 		return context.Cause(loop)
@@ -239,15 +195,10 @@ func (r *Runner) Run(ctx context.Context) error {
 }
 
 func (r *Runner) heartbeats(ctx context.Context, stop context.CancelCauseFunc, heartbeat protocol.Heartbeat,
-	agentStatuses <-chan map[string]protocol.AgentStatus, toolStatuses <-chan protocol.ToolStatus, connected chan struct{}) {
+	agentStatuses <-chan map[string]protocol.AgentStatus, connected chan struct{}) {
 	for ctx.Err() == nil {
 		select {
 		case heartbeat.AgentStatuses = <-agentStatuses:
-		default:
-		}
-		select {
-		case status := <-toolStatuses:
-			heartbeat.Tools["blender"] = status
 		default:
 		}
 		r.updateProjects(&heartbeat)
@@ -309,9 +260,7 @@ func (r *Runner) runOnce(ctx context.Context, job protocol.Run) {
 	}
 	logs := &eventBuffer{secret: r.cfg.token}
 	duration := maxJobDuration
-	if job.Spec.AgentCheck {
-		duration = agentCheckDuration
-	} else if job.ExecutionID != "" {
+	if job.ExecutionID != "" {
 		duration = workflowJobDuration
 	}
 	worker, cancel := context.WithTimeout(ctx, duration)
@@ -335,9 +284,6 @@ func (r *Runner) runOnce(ctx context.Context, job protocol.Run) {
 			logs.add("qa", result.Detail)
 		case err != nil:
 			result.Status, result.Detail = "failed", "Execution failed; see events"
-			if job.Spec.AgentCheck {
-				result.Detail = err.Error()
-			}
 			logs.add("error", err.Error())
 		default:
 			result.Status, result.Detail = "succeeded", "Execution completed"

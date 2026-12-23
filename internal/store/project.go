@@ -15,9 +15,9 @@ var ErrProjectCreation = errors.New("这台执行机器尚未启用项目创建"
 
 func (s *Store) Projects(ctx context.Context, machine string) ([]protocol.GameProject, error) {
 	rows, err := s.db.Query(ctx, `SELECT keys.id, coalesce(p.name, keys.id),
-		coalesce(p.engine, m.project_engines->>keys.id, 'godot'), coalesce(m.project_workspaces->>keys.id, ''),
+		coalesce(m.project_workspaces->>keys.id, ''),
 		CASE WHEN p.id IS NULL THEN 'ready' WHEN p.error<>'' THEN 'failed' WHEN NOT p.workspace_created THEN 'pending'
-		     WHEN keys.id=ANY(m.projects) AND p.engine=coalesce(m.project_engines->>keys.id, 'godot') THEN 'ready'
+		     WHEN keys.id=ANY(m.projects) THEN 'ready'
 		     ELSE 'unavailable' END,
 		coalesce(p.error, '')
 		FROM machines m CROSS JOIN LATERAL (
@@ -29,7 +29,7 @@ func (s *Store) Projects(ctx context.Context, machine string) ([]protocol.GamePr
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (protocol.GameProject, error) {
 		var project protocol.GameProject
-		err := row.Scan(&project.ID, &project.Name, &project.Engine, &project.Workspace, &project.Status, &project.Error)
+		err := row.Scan(&project.ID, &project.Name, &project.Workspace, &project.Status, &project.Error)
 		return project, err
 	})
 }
@@ -48,11 +48,11 @@ func (s *Store) RequestProject(ctx context.Context, machineID string, input prot
 	if !machine.CreateProjects {
 		return ErrProjectCreation
 	}
-	var name, engine, failure string
-	err = tx.QueryRow(ctx, `SELECT name,engine,error FROM game_projects WHERE machine_id=$1 AND id=$2`, machineID, input.ID).Scan(&name, &engine, &failure)
+	var name, failure string
+	err = tx.QueryRow(ctx, `SELECT name,error FROM game_projects WHERE machine_id=$1 AND id=$2`, machineID, input.ID).Scan(&name, &failure)
 	switch {
 	case err == nil:
-		if name != input.Name || engine != input.Engine {
+		if name != input.Name {
 			return ErrProjectExists
 		}
 		if failure == "" {
@@ -78,9 +78,9 @@ func (s *Store) RequestProject(ctx context.Context, machineID string, input prot
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO game_projects (machine_id,id,name,engine,attempt) VALUES ($1,$2,$3,$4,$5)
+	if _, err := tx.Exec(ctx, `INSERT INTO game_projects (machine_id,id,name,engine,attempt) VALUES ($1,$2,$3,'',$4)
 		ON CONFLICT (machine_id,id) DO UPDATE SET attempt=excluded.attempt,error='',requested=now()`,
-		machineID, input.ID, input.Name, input.Engine, attempt); err != nil {
+		machineID, input.ID, input.Name, attempt); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -90,15 +90,15 @@ func nextProjectRequest(ctx context.Context, tx pgx.Tx, machine string, h protoc
 	if result := h.ProjectResult; result != nil {
 		if _, err := tx.Exec(ctx, `UPDATE game_projects SET workspace_created=($3=''), error=$3
 			WHERE machine_id=$1 AND attempt=$2 AND NOT workspace_created AND error=''
-			AND ($3<>'' OR (id=ANY($4) AND engine=$5::jsonb->>id AND ($6::jsonb->>id)<>''))`,
-			machine, result.Attempt, result.Error, h.Projects, h.ProjectEngines, h.ProjectWorkspaces); err != nil {
+			AND ($3<>'' OR (id=ANY($4) AND ($5::jsonb->>id)<>''))`,
+			machine, result.Attempt, result.Error, h.Projects, h.ProjectWorkspaces); err != nil {
 			return nil, err
 		}
 	}
 	var project protocol.ProjectRequest
-	err := tx.QueryRow(ctx, `SELECT id,name,engine,attempt FROM game_projects
+	err := tx.QueryRow(ctx, `SELECT id,name,attempt FROM game_projects
 		WHERE machine_id=$1 AND NOT workspace_created AND error='' ORDER BY requested,id LIMIT 1`, machine).
-		Scan(&project.ID, &project.Name, &project.Engine, &project.Attempt)
+		Scan(&project.ID, &project.Name, &project.Attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

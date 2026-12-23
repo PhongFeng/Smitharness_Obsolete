@@ -2,28 +2,16 @@ package protocol
 
 import "time"
 
-var WorkspaceMCPAgents = []string{"codex", "qoder-cn", "minimax-code"}
-
-type ToolStatus struct {
-	Status string   `json:"status"`
-	Agents []string `json:"agents,omitempty"`
-}
-
 type Machine struct {
 	ID                 string                 `json:"id"`
 	Name               string                 `json:"name"`
 	Executors          []string               `json:"executors"`
 	AgentStatuses      map[string]AgentStatus `json:"agent_statuses,omitempty"`
 	Projects           []string               `json:"projects"`
-	ProjectEngines     map[string]string      `json:"project_engines,omitempty"`
 	CreateProjects     bool                   `json:"create_projects,omitempty"`
 	BriefChat          bool                   `json:"brief_chat,omitempty"`
 	ProductionWorkflow bool                   `json:"production_workflow,omitempty"`
 	WorkflowReview     bool                   `json:"workflow_review,omitempty"`
-	CanCheckAgents     bool                   `json:"can_check_agents,omitempty"`
-	Tools              map[string]ToolStatus  `json:"tools,omitempty"`
-	GodotMCP           string                 `json:"godot_mcp,omitempty"`
-	GodotMCPAgents     []string               `json:"godot_mcp_agents,omitempty"`
 	Seen               time.Time              `json:"seen"`
 }
 
@@ -36,36 +24,28 @@ type Heartbeat struct {
 	Executors          []string               `json:"executors"`
 	AgentStatuses      map[string]AgentStatus `json:"agent_statuses,omitempty"`
 	Projects           []string               `json:"projects"`
-	ProjectEngines     map[string]string      `json:"project_engines,omitempty"`
 	ProjectWorkspaces  map[string]string      `json:"project_workspaces,omitempty"`
 	CreateProjects     bool                   `json:"create_projects,omitempty"`
 	BriefChat          bool                   `json:"brief_chat,omitempty"`
 	ProductionWorkflow bool                   `json:"production_workflow,omitempty"`
 	WorkflowReview     bool                   `json:"workflow_review,omitempty"`
-	CanCheckAgents     bool                   `json:"can_check_agents,omitempty"`
-	Tools              map[string]ToolStatus  `json:"tools,omitempty"`
-	GodotMCP           string                 `json:"godot_mcp,omitempty"`
-	GodotMCPAgents     []string               `json:"godot_mcp_agents,omitempty"`
 	ProjectResult      *ProjectResult         `json:"project_result,omitempty"`
 }
 
 type Spec struct {
 	MachineID    string    `json:"machine_id"`
 	Project      string    `json:"project"`
-	Engine       string    `json:"engine,omitempty"`
 	Executor     string    `json:"executor"`
 	Title        string    `json:"title"`
 	Prompt       string    `json:"prompt"`
 	Commit       string    `json:"commit,omitempty"`
 	ReadOnly     bool      `json:"read_only,omitempty"`
 	BriefMode    string    `json:"brief_mode,omitempty"`
-	AgentCheck   bool      `json:"agent_check,omitempty"`
 	MergeCommits []string  `json:"merge_commits,omitempty"`
 	QAGate       bool      `json:"qa_gate,omitempty"`
 	ExportGame   bool      `json:"export_game,omitempty"`
 	QADispatch   string    `json:"qa_dispatch,omitempty"`
 	RepairOf     string    `json:"repair_of,omitempty"`
-	Preflight    bool      `json:"preflight,omitempty"`
 	QARework     bool      `json:"qa_rework,omitempty"`
 	RecheckOf    string    `json:"recheck_of,omitempty"`
 	WebBuild     *WebBuild `json:"web_build,omitempty"`
@@ -104,11 +84,16 @@ type Artifact struct {
 }
 
 const (
-	WebBuildArchive       = "godot-web.zip"
+	WebBuildArchive       = "web-build.zip"
+	LegacyWebBuildArchive = "godot-web.zip"
 	PreviewArtifactPrefix = "preview-"
 	MaxPreviewArtifacts   = 48
 	MaxPreviewBytes       = 8 << 20
 )
+
+func IsWebBuildArchive(name string) bool {
+	return name == WebBuildArchive || name == LegacyWebBuildArchive
+}
 
 type Result struct {
 	Status    string     `json:"status"`

@@ -24,8 +24,8 @@ func TestManagedProjectWorkspaces(t *testing.T) {
 	}
 	ctx := context.Background()
 	cfg := Config{State: t.TempDir()}
-	first := protocol.ProjectInput{ID: "first-game", Name: "第一款游戏", Engine: "godot"}
-	second := protocol.ProjectInput{ID: "second-game", Name: "Second game", Engine: "godot"}
+	first := protocol.ProjectInput{ID: "first-game", Name: "第一款游戏"}
+	second := protocol.ProjectInput{ID: "second-game", Name: "Second game"}
 	r := New(cfg)
 	for _, input := range []protocol.ProjectInput{first, second, first} {
 		if err := r.provisionProject(ctx, input); err != nil {
@@ -39,10 +39,9 @@ func TestManagedProjectWorkspaces(t *testing.T) {
 	if len(h.Projects) != 2 || h.ProjectWorkspaces[first.ID] == h.ProjectWorkspaces[second.ID] {
 		t.Fatalf("wrong project inventory: %+v", h)
 	}
-	r.engines["godot"] = godotEngine{}
 	r.backends["codex"] = projectTestBackend{}
 	job := protocol.Run{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Spec: protocol.Spec{
-		Project: first.ID, Engine: first.Engine, Executor: "codex", Title: "Design", Prompt: "first revision",
+		Project: first.ID, Executor: "codex", Title: "Design", Prompt: "first revision",
 	}}
 	emit := func(string, string) {}
 	result, err := r.work(ctx, job, emit)

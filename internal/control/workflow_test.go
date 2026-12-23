@@ -16,7 +16,7 @@ func TestValidateWorkflow(t *testing.T) {
 	}
 	assigned := gameTemplate
 	assigned.Steps = append([]protocol.Step(nil), gameTemplate.Steps...)
-	for _, index := range []int{0, 1, 2, 3, 5} {
+	for _, index := range []int{0, 1, 2, 3, 4, 5} {
 		if assigned.Steps[index].Executor != "" {
 			t.Fatal("game template preselected an Agent")
 		}
@@ -25,13 +25,13 @@ func TestValidateWorkflow(t *testing.T) {
 	if err := validateWorkflow(assigned); err != nil {
 		t.Fatal(err)
 	}
-	planned := assigned
-	planned.Engine = "unity"
-	if err := validateWorkflow(planned); err != nil {
-		t.Fatalf("planned engine could not be saved: %v", err)
-	}
 	invalid := assigned
 	invalid.Steps = append([]protocol.Step(nil), assigned.Steps...)
+	invalid.Steps[4].Executor = "engine"
+	if err := validateWorkflow(invalid); err == nil || !strings.Contains(err.Error(), "Unknown executor") {
+		t.Fatalf("legacy engine executor was accepted: %v", err)
+	}
+	invalid.Steps[4].Executor = "codex"
 	invalid.Steps[1].Executor = "minimax-code"
 	invalid.Steps[1].ReadOnly = true
 	if err := validateWorkflow(invalid); err == nil || !strings.Contains(err.Error(), "read-only") {

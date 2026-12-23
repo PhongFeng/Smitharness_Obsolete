@@ -19,10 +19,9 @@ import (
 var workflowSchema string
 
 const executionColumns = "id, workflow_id,version,machine_id,project,brief,commit_sha,status,created,qa_phase,qa_decisions"
-const workflowColumns = "id,version,name,steps,engine"
+const workflowColumns = "id,version,name,steps"
 
-var ErrEngineUnavailable = errors.New("Selected game engine has no available adapter on this Runner")
-var ErrProjectEngine = errors.New("Selected project does not match the workflow engine")
+var ErrProjectUnavailable = errors.New("Selected project is unavailable on this Runner")
 var ErrAgentUnavailable = errors.New("Selected Agent is unavailable on this Runner")
 var ErrProductionUnavailable = errors.New("执行机器需要更新 Runner 才能运行此制作工作流")
 
@@ -49,8 +48,7 @@ func (s *Store) SaveWorkflow(ctx context.Context, workflow protocol.Workflow) (p
 		return workflow, ErrConflict
 	}
 	workflow.Version = version + 1
-	workflow.Engine = protocol.EngineID(workflow.Engine)
-	if _, err := tx.Exec(ctx, `INSERT INTO workflows (`+workflowColumns+`) VALUES ($1,$2,$3,$4,$5)`, workflow.ID, workflow.Version, workflow.Name, workflow.Steps, workflow.Engine); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO workflows (`+workflowColumns+`,engine) VALUES ($1,$2,$3,$4,'')`, workflow.ID, workflow.Version, workflow.Name, workflow.Steps); err != nil {
 		return workflow, err
 	}
 	return workflow, tx.Commit(ctx)
@@ -59,7 +57,7 @@ func (s *Store) SaveWorkflow(ctx context.Context, workflow protocol.Workflow) (p
 func scanWorkflow(row pgx.Row) (protocol.Workflow, error) {
 	var workflow protocol.Workflow
 	var steps []byte
-	err := row.Scan(&workflow.ID, &workflow.Version, &workflow.Name, &steps, &workflow.Engine)
+	err := row.Scan(&workflow.ID, &workflow.Version, &workflow.Name, &steps)
 	if err == nil {
 		err = json.Unmarshal(steps, &workflow.Steps)
 	}
@@ -100,32 +98,29 @@ func (s *Store) StartExecution(ctx context.Context, input protocol.ExecutionInpu
 	if err != nil {
 		return protocol.Execution{}, err
 	}
-	engine, known := protocol.FindEngine(workflow.Engine)
-	if !known || !engine.Implemented {
-		return protocol.Execution{}, ErrEngineUnavailable
-	}
 	machine, err := scanMachine(s.db.QueryRow(ctx, `SELECT `+machineColumns+` FROM machines WHERE id=$1`, input.MachineID))
 	if err != nil {
 		return protocol.Execution{}, err
 	}
-	if !slices.Contains(machine.Projects, input.Project) || protocol.EngineID(machine.ProjectEngines[input.Project]) != engine.ID {
-		return protocol.Execution{}, ErrProjectEngine
+	if !slices.Contains(machine.Projects, input.Project) {
+		return protocol.Execution{}, ErrProjectUnavailable
 	}
 	for _, step := range workflow.Steps {
 		if !machine.ProductionWorkflow && (len(step.MergeFrom) > 0 || step.QAGate || step.ExportGame) {
 			return protocol.Execution{}, ErrProductionUnavailable
 		}
-		if (step.Preflight || step.QARework) && !machine.WorkflowReview {
+		if step.QARework && !machine.WorkflowReview {
 			return protocol.Execution{}, ErrProductionUnavailable
 		}
-		if agent, ok := protocol.FindAgent(step.CIRepairAgent); ok && !slices.Contains(machine.Executors, agent.ID) {
-			return protocol.Execution{}, fmt.Errorf("%w: %s", ErrAgentUnavailable, agent.Name)
+		if step.Executor == "approval" || step.Executor == "notify" {
+			continue
 		}
-		if agent, ok := protocol.FindAgent(step.Executor); ok && !slices.Contains(machine.Executors, agent.ID) {
-			return protocol.Execution{}, fmt.Errorf("%w: %s", ErrAgentUnavailable, agent.Name)
+		agent, ok := protocol.FindAgent(step.Executor)
+		if !ok {
+			return protocol.Execution{}, fmt.Errorf("%w: %s", ErrAgentUnavailable, step.Executor)
 		}
-		if (step.Executor == "engine" || step.Executor == engine.ID) && !slices.Contains(machine.Executors, engine.ID) {
-			return protocol.Execution{}, ErrEngineUnavailable
+		if !slices.Contains(machine.Executors, agent.ID) {
+			return protocol.Execution{}, fmt.Errorf("%w: %s", ErrAgentUnavailable, agent.Name)
 		}
 	}
 	row := s.db.QueryRow(ctx, `INSERT INTO executions (id, workflow_id,version,machine_id,project,brief,commit_sha)
@@ -426,11 +421,8 @@ func (s *Store) scheduleExecution(ctx context.Context, id string) error {
 			continue
 		}
 		spec := protocol.Spec{MachineID: e.MachineID, Project: e.Project, Executor: step.Executor,
-			Engine: e.Workflow.Engine, Title: step.Name, ReadOnly: step.ReadOnly, QAGate: step.QAGate, ExportGame: step.ExportGame,
-			Preflight: step.Preflight, QARework: step.QARework, Prompt: workflowPrompt(step, e.Brief), Commit: e.Commit}
-		if spec.Executor == "engine" {
-			spec.Executor = spec.Engine
-		}
+			Title: step.Name, ReadOnly: step.ReadOnly, QAGate: step.QAGate, ExportGame: step.ExportGame,
+			QARework: step.QARework, Prompt: workflowPrompt(step, e.Brief), Commit: e.Commit}
 		if step.BaseFrom != "" {
 			for i, source := range append([]string{step.BaseFrom}, step.MergeFrom...) {
 				predecessor := runs[source].Result
@@ -494,32 +486,36 @@ func workflowPrompt(step protocol.Step, brief string) string {
 	return "Role: " + step.Role + "\n" + step.Prompt + "\n\nGame brief:\n" + brief
 }
 
+func enqueueWorkflowAttempt(ctx context.Context, tx pgx.Tx, executionID, stepID string, attempt int, spec protocol.Spec) error {
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	_, err = insertRun(ctx, tx, id, spec, executionID, stepID, attempt)
+	return err
+}
+
 func appendBuildEvidence(ctx context.Context, tx pgx.Tx, spec *protocol.Spec, prior protocol.Run) error {
-	engine, ok := protocol.FindEngine(prior.Spec.Executor)
-	if !ok || prior.Result == nil {
+	if prior.Result == nil {
 		return nil
 	}
 	var evidence string
-	if err := tx.QueryRow(ctx, `WITH test_start AS (
-		SELECT max(seq) AS seq FROM run_events WHERE run_id=$1 AND kind='tool' AND body LIKE 'godot --script %'
-	), test_end AS (
-		SELECT coalesce(min(e.seq),10001) AS seq FROM run_events e,test_start s
-		WHERE e.run_id=$1 AND e.kind='tool' AND e.seq>s.seq
-	)
-	SELECT coalesce(string_agg(body,chr(10) ORDER BY seq),'') FROM (
-		SELECT e.seq,left(e.body,240) AS body FROM run_events e,test_start s,test_end f
-		WHERE e.run_id=$1 AND (e.kind='test' OR ($2='godot' AND e.kind='godot' AND e.seq>s.seq AND e.seq<f.seq))
-		ORDER BY e.seq DESC LIMIT 16
-	) AS lines`, prior.ID, engine.ID).Scan(&evidence); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT coalesce(string_agg(body,chr(10) ORDER BY seq),'') FROM (
+		SELECT seq,left(body,240) AS body FROM run_events
+		WHERE run_id=$1 AND kind='test'
+		ORDER BY seq DESC LIMIT 16
+	) AS lines`, prior.ID).Scan(&evidence); err != nil {
 		return err
 	}
-	spec.Prompt += "\n\n" + engine.Name + " test evidence (test script output):\n" + strings.TrimSpace(evidence)
-	if prior.Result != nil && len(prior.Result.Artifacts) > 0 {
+	if trimmed := strings.TrimSpace(evidence); trimmed != "" {
+		spec.Prompt += "\n\nTest evidence:\n" + trimmed
+	}
+	if len(prior.Result.Artifacts) > 0 {
 		spec.Prompt += "\nBuild artifacts:\n"
 		for _, artifact := range prior.Result.Artifacts {
 			spec.Prompt += fmt.Sprintf("- %s (%d bytes)\n", artifact.Name, artifact.Bytes)
-			if spec.QAGate && prior.Status == "succeeded" && engine.ID == protocol.DefaultEngine &&
-				prior.Result.Commit == spec.Commit && artifact.Name == protocol.WebBuildArchive {
+			if spec.QAGate && prior.Status == "succeeded" &&
+				prior.Result.Commit == spec.Commit && protocol.IsWebBuildArchive(artifact.Name) {
 				spec.WebBuild = &protocol.WebBuild{RunID: prior.ID, Digest: artifact.Digest}
 			}
 		}

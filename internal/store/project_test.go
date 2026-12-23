@@ -18,7 +18,7 @@ func TestGameProjectLifecycle(t *testing.T) {
 	if err := db.Heartbeat(ctx, machine, h); err != nil {
 		t.Fatal(err)
 	}
-	input := protocol.ProjectInput{ID: "new-game", Name: "新游戏", Engine: "godot"}
+	input := protocol.ProjectInput{ID: "new-game", Name: "新游戏"}
 	if err := db.RequestProject(ctx, machine, input); !errors.Is(err, ErrProjectCreation) {
 		t.Fatalf("legacy Runner accepted creation: %v", err)
 	}
@@ -81,14 +81,13 @@ func TestGameProjectLifecycle(t *testing.T) {
 		t.Fatal("request completed without an advertised workspace")
 	}
 	h.Projects = append(h.Projects, input.ID)
-	h.ProjectEngines = map[string]string{input.ID: input.Engine}
 	h.ProjectWorkspaces = map[string]string{input.ID: "/runner/projects/new-game"}
 	if reply := heartbeat(); reply.Project != nil {
 		t.Fatalf("confirmed project was sent again: %+v", reply)
 	}
 	assertStatus("ready", h.ProjectWorkspaces[input.ID])
 	h.Projects = h.Projects[:1]
-	h.ProjectEngines, h.ProjectWorkspaces, h.ProjectResult = nil, nil, nil
+	h.ProjectWorkspaces, h.ProjectResult = nil, nil
 	if reply := heartbeat(); reply.Project != nil {
 		t.Fatal("missing workspace was silently recreated")
 	}

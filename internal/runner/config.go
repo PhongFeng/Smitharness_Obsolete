@@ -66,19 +66,11 @@ func Load(path string) (Config, error) {
 		return c, errors.New("provide an absolute state directory and at most 64 existing projects")
 	}
 	for key, project := range c.Projects {
-		project.Engine = protocol.EngineID(project.Engine)
-		if project.EngineDir == "" && project.Engine == protocol.DefaultEngine {
+		if project.EngineDir == "" {
 			project.EngineDir = project.GodotDir
 		}
 		if !projectKey.MatchString(key) || !filepath.IsAbs(project.Repository) || !safeRelative(project.EngineDir) {
-			return c, fmt.Errorf("invalid repository or engine directory for project %q", key)
-		}
-		adapter, ok := engineAdapters[project.Engine]
-		if !ok {
-			return c, fmt.Errorf("project %q has no adapter for engine %q", key, project.Engine)
-		}
-		if err := adapter.create("").ValidateConfig(project); err != nil {
-			return c, fmt.Errorf("invalid configuration for project %q: %w", key, err)
+			return c, fmt.Errorf("invalid repository or directory for project %q", key)
 		}
 		c.Projects[key] = project
 	}
