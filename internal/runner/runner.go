@@ -43,7 +43,13 @@ var runID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 func New(cfg Config) *Runner {
 	client := &http.Client{Timeout: 8 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("runner API redirect refused") }}
-	if cfg.proxy != nil {
+	if cfg.serverDialer != nil {
+		// Only the control plane uses this route. Leave Agent and tool traffic alone.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		transport.DialContext = cfg.serverDialer.DialContext
+		client.Transport = transport
+	} else if cfg.proxy != nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = http.ProxyURL(cfg.proxy)
 		client.Transport = transport

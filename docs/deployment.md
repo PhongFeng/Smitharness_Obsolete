@@ -22,6 +22,19 @@
 
 `/healthz` 检查服务端与数据库连接。另查 `GET /api/v1/public/overview` 的 `online_machines` 和 `machines` 确认节点在线情况。若节点离线，先检查 Runner 进程和心跳日志，再从节点按 Runner 配置的网络路径访问服务器的 `/healthz`，检查 DNS、代理和 HTTPS 连接。
 
+### macOS 上为 Runner 指定服务器连接网卡
+
+当 Runner 日志反复出现 `heartbeat failed ... EOF` 时，先比较默认路由和指定网卡的 HTTPS 访问。系统 VPN 启用时，去掉 HTTP 代理仍可能经过隧道。用 `networksetup -listallhardwareports` 确认网卡名称，下面以 `en1` 为例。
+
+```sh
+curl -fsS --max-time 8 --noproxy '*' https://smitharness.agentrib.com/healthz
+curl -fsS --max-time 8 --noproxy '*' --interface en1 https://smitharness.agentrib.com/healthz
+```
+
+确认该网卡可以访问服务器后，在 `runner.json` 中将 `https_proxy` 替换为 `"server_interface": "en1"`，其余字段保持不变。两种配置互斥。此选项仅用于 macOS 上 Runner 到服务器的 TCP 连接，沿用原域名和 HTTPS 证书校验，忽略环境代理。Agent CLI、工具及系统的网络设置保持不变。网卡不可用时连接会失败，移除该选项并重启 Runner 可恢复默认选路。
+
+备份配置，在 Runner 空闲时更新并重启。确认日志出现 `runner connected`，服务器连续收到 `/api/v1/runner/heartbeat` 和 `/api/v1/runner/claim` 的成功请求，超过 45 秒后再次查看控制台在线数。
+
 ## 制作与验收
 
 在「发起制作」可以展开产品 Agent 对话，选择算力节点上支持只读执行的 Agent。Codex 可使用项目或算力节点上已安装的技能。发送需求并讨论后，点击「生成简报」，再点击「使用这份简报」填入工作流表单。

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,14 +24,16 @@ type Project struct {
 }
 
 type Config struct {
-	Server     string             `json:"server"`
-	HTTPSProxy string             `json:"https_proxy,omitempty"`
-	State      string             `json:"state"`
-	TokenFile  string             `json:"token_file"`
-	Commands   map[string]string  `json:"commands"`
-	Projects   map[string]Project `json:"projects"`
-	token      string
-	proxy      *url.URL
+	Server          string             `json:"server"`
+	HTTPSProxy      string             `json:"https_proxy,omitempty"`
+	ServerInterface string             `json:"server_interface,omitempty"`
+	State           string             `json:"state"`
+	TokenFile       string             `json:"token_file"`
+	Commands        map[string]string  `json:"commands"`
+	Projects        map[string]Project `json:"projects"`
+	token           string
+	proxy           *url.URL
+	serverDialer    *net.Dialer
 }
 
 var projectKey = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
@@ -54,6 +57,15 @@ func Load(path string) (Config, error) {
 		return c, errors.New("server must be an HTTPS origin (HTTP is supported on loopback for development)")
 	}
 	c.Server = strings.TrimRight(c.Server, "/")
+	if c.ServerInterface != "" {
+		if c.HTTPSProxy != "" {
+			return c, errors.New("server_interface and https_proxy are mutually exclusive")
+		}
+		c.serverDialer, err = interfaceDialer(c.ServerInterface)
+		if err != nil {
+			return c, fmt.Errorf("server_interface %q: %w", c.ServerInterface, err)
+		}
+	}
 	if c.HTTPSProxy != "" {
 		proxy, err := url.Parse(c.HTTPSProxy)
 		if err != nil || proxy.Hostname() == "" || (proxy.Scheme != "http" && proxy.Scheme != "https") ||
