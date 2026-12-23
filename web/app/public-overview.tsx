@@ -40,8 +40,8 @@ export function PublicOverview({ statusBadge }: { statusBadge: (status: string) 
     <div className="line overview-heading"><h1>制作概览</h1><span className="state">访客 · 只读</span></div>
     {failed && <p className="notice" role="status">{overview ? '更新失败，当前显示上次读取的数据。' : '暂时无法读取制作状态。'}稍后将自动重试。</p>}
     {overview ? <>
-      <section className="panel overview-stats" aria-label="工作室概况">
-        <div><h2>在线执行机器</h2><strong>{overview.online_machines}<small> / {overview.machines} 台</small></strong></div>
+      <section className="panel overview-stats" aria-label="制作概况">
+        <div><h2>在线算力节点</h2><strong>{overview.online_machines}<small> / {overview.machines} 个</small></strong></div>
         <div><h2>游戏项目</h2><strong>{overview.projects}<small> 个</small></strong></div>
       </section>
       <section className="panel">

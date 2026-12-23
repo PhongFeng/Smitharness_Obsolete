@@ -18,8 +18,8 @@ type BriefChatProps = {
 };
 
 const statusText: Record<string, string> = {
-  queued: '等待执行机器领取', claimed: '已领取', running: '正在生成回复',
-  canceling: '正在取消', canceled: '已取消', lost: '执行机器连接中断', failed: '产品 Agent 执行失败',
+  queued: '等待算力节点领取', claimed: '已领取', running: '正在生成回复',
+  canceling: '正在取消', canceled: '已取消', lost: '算力节点连接中断', failed: '产品 Agent 执行失败',
 };
 const chatStoragePrefix = 'smitharness.brief.';
 
@@ -145,8 +145,8 @@ export function BriefChat({ token, machine, project, online, agents, onApply }: 
 
   return <details className="brief-chat">
     <summary>与产品 Agent 讨论并生成简报</summary>
-    {!online && <p>执行机器离线，消息会在它重新连接后处理。</p>}
-    {!agent ? <p>执行机器尚无支持只读执行的 Agent。</p> : <>
+    {!online && <p>算力节点离线，消息会在它重新连接后处理。</p>}
+    {!agent ? <p>算力节点尚无支持只读执行的 Agent。</p> : <>
       <div className="fields">
         <label>产品 Agent<select value={agent.id} onChange={event => setExecutor(event.target.value)} disabled={busy}>
           {agents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}

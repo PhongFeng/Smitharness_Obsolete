@@ -303,7 +303,7 @@ export default function Console() {
       headers: { Authorization: 'Bearer ' + token },
       signal: AbortSignal.timeout(15000),
     });
-    if (response.status === 401) throw new Error('下载授权已失效，请重新连接控制面。');
+    if (response.status === 401) throw new Error('下载授权已失效，请重新登录 Smitharness。');
     if (response.status === 404) throw new Error(`服务器上找不到 ${name}。`);
     if (!response.ok) throw new Error(`无法下载 ${name}`);
     const link = document.createElement('a');
@@ -375,8 +375,8 @@ export default function Console() {
       {!token && !showLogin && <PublicOverview statusBadge={status => <span className={'state ' + tone(runStatus(status))}>{runStatus(status)}</span>} />}
       {!token ? showLogin && <section className="panel login">
         <BrandMark height={44} />
-        <h1>连接控制面</h1>
-        <p className="login-sub">输入操作员令牌，接入工作室的研发流水线。</p>
+        <h1>登录 Smitharness</h1>
+        <p className="login-sub">输入操作员令牌，通过服务器控制算力节点上的 Smitharness。</p>
         <form onSubmit={logIn}><label>操作员令牌<input type="password" value={inputToken} onChange={event => setInputToken(event.target.value)} autoComplete="off" required /></label><button className="primary" disabled={busy}>连接</button></form>
       </section> : <>
         <div className="console-tabs" role="tablist" aria-label="工作台视图" onKeyDown={event => {
@@ -392,7 +392,7 @@ export default function Console() {
         </div>
         <div id="panel-workbench" role="tabpanel" aria-labelledby="tab-workbench" hidden={view !== 'workbench'}>
         <section className="panel">
-          <h2>执行机器</h2>
+          <h2>算力节点</h2>
           {machine ? <article className="machine">
             <div className="line">
               <strong>{machine.name}</strong>
@@ -416,22 +416,22 @@ export default function Console() {
                 })}</ul>}
               </section>
             </div>
-          </article> : <p>{!machines ? '正在读取执行机器…' : machines.length === 0
-            ? '尚未配置执行机器。请在部署时接入 Runner。'
-            : '检测到多台执行机器。请在部署端配置一台机器后再启动工作流。'}</p>}
+          </article> : <p>{!machines ? '正在读取算力节点…' : machines.length === 0
+            ? '尚未配置算力节点。请在部署时接入 Runner。'
+            : '检测到多个算力节点。请在部署端配置一个算力节点后再启动工作流。'}</p>}
         </section>
 
         <section className="panel" aria-labelledby="game-projects-heading">
           <div className="line"><h2 id="game-projects-heading">游戏项目</h2>
             {machine?.create_projects && <button disabled={busy} aria-expanded={Boolean(projectDraft)} onClick={() => setProjectDraft(projectDraft ? undefined : emptyProject)}>{projectDraft ? '取消创建' : '创建项目'}</button>}
           </div>
-          {machine && !machine.create_projects && <p>更新执行机器上的 Runner 后可创建项目。</p>}
+          {machine && !machine.create_projects && <p>更新算力节点上的 Runner 后可创建项目。</p>}
           {projects.length > 0 && <label>选择项目<select value={selectedProject?.id || ''} onChange={event => setProject(event.target.value)}>
             <option value="">选择游戏项目</option>
             {projects.map(item => <option key={item.id} value={item.id}>{item.name}{item.status === 'ready' ? '' : ' · ' + projectStatus[item.status]}</option>)}
           </select></label>}
           {machine && projects.length === 0 && <p>暂无游戏项目。</p>}
-          {!machine && <p>接入执行机器后可查看和创建项目。</p>}
+          {!machine && <p>接入算力节点后可查看和创建项目。</p>}
           {selectedProject && <div className="project-details">
             <div className="line"><strong>{selectedProject.name === selectedProject.id ? selectedProject.id : selectedProject.name + ' · ' + selectedProject.id}</strong><span className={'state ' + tone(projectStatus[selectedProject.status])} role="status">{projectStatus[selectedProject.status]}</span></div>
             {selectedProject.workspace && <p>Git 工作区 <code>{selectedProject.workspace}</code></p>}
